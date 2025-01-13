@@ -1,0 +1,15 @@
+{
+  "template": "https://github.com/funkelab/synister",
+  "commit": "e1cf0442df7c8f0746e865472109d485cf81130a",
+  "checkout": "dev",
+  "context": {
+    "cookiecutter": {
+      "project_name": "malecns",
+      "project_slug": "synister_malecns",
+      "author": "Diane Adjavon",
+      "_template": "https://github.com/funkelab/synister",
+      "_commit": "e1cf0442df7c8f0746e865472109d485cf81130a"
+    }
+  },
+  "directory": null
+}

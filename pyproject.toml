@@ -29,11 +29,6 @@ torchvision = { version = "*", index = "https://download.pytorch.org/whl/cu118" 
 default = { solve-group = "default" }
 
 [tool.pixi.tasks]
-split = { cmd = "python scripts/01_split_data.py" }
-train = { cmd = "python scripts/02_train.py" }
-validate = { cmd = "python scripts/03_validate.py" }
-debug = { cmd = "python scripts/debug.py" }
 
 [tool.pixi.dependencies]
-numpy = "==2.2.1"
-matplotlib = ">=3.10.0,<4"
+cruft = ">=2.16.0,<3"

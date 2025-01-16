@@ -6,16 +6,17 @@ from tqdm import tqdm
 import logging
 from monai.networks.nets import EfficientNetBN
 from funlib.learn.torch.models import Vgg3D
-import sys
+from pathlib import Path
+from hydra.utils import instantiate
+from omegaconf import DictConfig, OmegaConf
+import hydra
 
-train_gt_location = "/nrs/funke/adjavond/projects/malecns/ground_truth/train_gt.feather"
-container = "/nrs/flyem/render/n5/Z0720_07m_CNS-dvid-coords.n5"
-dataset_raw = "s0"
-num_transmitters = 7
-num_cache_workers = 12
-log_dir = "/nrs/funke/adjavond/projects/malecns/logs"
-snapshot_dir = "/nrs/funke/adjavond/projects/malecns/snapshots"
-checkpoint_basename = "/nrs/funke/adjavond/projects/malecns/checkpoints/model"
+
+def resolve_tuple(*args):
+    return tuple(args)
+
+
+OmegaConf.register_resolver("as_tuple", resolve_tuple)
 
 
 class AddLabel(gp.BatchFilter):
@@ -65,7 +66,6 @@ class Accuracy(gp.BatchFilter):
         self.counter += 1
         if self.counter % self.log_every == 0:
             # Reset the counters
-            # logging.info(f"\nAccuracy: {self.correct/self.total}")
             if self.summary_writer:
                 self.summary_writer.add_scalar(
                     "accuracy", self.correct / self.total, self.counter
@@ -76,28 +76,34 @@ class Accuracy(gp.BatchFilter):
 
 
 def train(
-    file_path: str,
-    log_dir: str = "logs",
+    model=None,
+    experiment_dir: Path = None,
+    file_path: str = None,
     num_iterations=100000,
     batch_size=8,
     save_every=50000,
     snapshot_every=50000,
     log_every=100,
     input_shape=(80, 80, 80),
+    learning_rate=1e-4,
+    num_cache_workers=12,
+    # Data
+    container: str = None,
+    dataset: str = None,
     voxel_size=(8, 8, 8),
-    lr=1e-4,
-    snapshot_dir="snapshots",
-    checkpoint_basename="checkpoints/model",
+    num_transmitters: int = 3,
 ):
     """
     Train a classifier model on the synapse data.
 
     Parameters
     ----------
+    model : torch.nn.Module
+        Model to train.
+    experiment_dir : Path, str
+        Directory to save the logs, snapshots, and checkpoints.
     file_path : str
         Path to the feather file containing the ground truth data.
-    log_dir : str
-        Directory to save the logs.
     num_iterations : int
         Number of iterations to train the model.
     batch_size : int
@@ -112,11 +118,22 @@ def train(
         Shape of the input to the model.
     voxel_size : tuple
         Voxel size of the input data.
-    lr : float
+    learning_rate : float
         Learning rate.
-    snapshot_dir : str
-        Directory to save the snapshots.
     """
+    logging.info(f"Running in directory: {experiment_dir}")
+    experiment_dir = Path(experiment_dir)
+    # Directories
+    log_dir = experiment_dir / "logs"
+    snapshot_dir = experiment_dir / "snapshots"
+    checkpoint_dir = experiment_dir / "checkpoints"
+    # Make directories
+    log_dir.mkdir(parents=True, exist_ok=True)
+    snapshot_dir.mkdir(parents=True, exist_ok=True)
+    checkpoint_dir.mkdir(parents=True, exist_ok=True)
+    # Name the checkpoints
+    checkpoint_basename = str(checkpoint_dir / "model")
+
     # Metadata
     input_shape = gp.Coordinate(input_shape)
     voxel_size = gp.Coordinate(voxel_size)
@@ -124,8 +141,6 @@ def train(
 
     logging.info("Reading data...")
     df = pd.read_feather(file_path)
-    # Convert the neurotransmitter names to integers
-    df["neurotransmitter"] = df["nt_name"].astype("category").cat.codes
     # Multiply z, y, x by voxel size
     df[["z", "y", "x"]] = df[["z", "y", "x"]].mul(voxel_size)
     # Make sure that we have the right number of transmitters
@@ -135,27 +150,12 @@ def train(
     logging.info(f"Voxel size: {voxel_size}")
     logging.info(f"Input size (nm): {input_size}")
 
-    # TODO test with EfficientNet as well...
-    # model = EfficientNetBN(
-    #     "efficientnet-b0",
-    #     pretrained=False,
-    #     spatial_dims=3,
-    #     in_channels=1,
-    #     num_classes=num_transmitters,
-    # )
-    model = Vgg3D(
-        input_size=input_shape,
-        fmaps=24,
-        output_classes=num_transmitters,
-        downsample_factors=[(2, 2, 2), (2, 2, 2), (2, 2, 2), (2, 2, 2)],
-    )
-
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model.to(device)
     model.train()
 
     loss = torch.nn.CrossEntropyLoss()
-    optimizer = torch.optim.AdamW(model.parameters(), lr=lr)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=learning_rate)
 
     logging.info("Setting up pipeline...")
     raw = gp.ArrayKey("RAW")
@@ -175,7 +175,7 @@ def train(
 
         neurotransmitter_source = gp.ZarrSource(
             container,
-            datasets={raw: dataset_raw},
+            datasets={raw: dataset},
             array_specs={raw: gp.ArraySpec(interpolatable=True, voxel_size=voxel_size)},
         )
 
@@ -211,7 +211,6 @@ def train(
         model,
         loss,
         optimizer,
-        # inputs={"inputs": raw},
         inputs={0: raw},
         loss_inputs={0: prediction, 1: label},
         outputs={0: prediction},
@@ -247,7 +246,8 @@ def train(
             batch = pipeline.request_batch(request)
 
 
-if __name__ == "__main__":
+@hydra.main(config_path="../config", config_name="config")
+def main(cfg: DictConfig):
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
@@ -255,18 +255,21 @@ if __name__ == "__main__":
     # Remove logging from gunpowder
     logging.getLogger("gunpowder").setLevel(logging.WARNING)
 
+    # make the model have tuples
+
+    # Load the model
+    model = instantiate(cfg.model, _convert_="partial")
+    # training data
+    training_data = cfg.gt.train
+
     # Train the model
     train(
-        file_path=train_gt_location,
-        log_dir=log_dir,
-        num_iterations=100000,
-        batch_size=8,
-        save_every=1000,
-        snapshot_every=1000,
-        log_every=100,
-        input_shape=(80, 80, 80),
-        voxel_size=(8, 8, 8),
-        lr=1e-4,
-        snapshot_dir=snapshot_dir,
-        checkpoint_basename=checkpoint_basename,
+        model=model,
+        # Get the data location
+        file_path=training_data,
+        **cfg.train,
     )
+
+
+if __name__ == "__main__":
+    main()

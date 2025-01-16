@@ -18,3 +18,14 @@ if __name__ == "__main__":
 
     print("Training fraction:", len(train_gt) / (len(train_gt) + len(val_gt)))
     print("Validation fraction:", len(val_gt) / (len(train_gt) + len(val_gt)))
+
+    rewrite = False
+    for df in [train_gt, val_gt]:
+        if "neurotransmitter" not in train_gt.columns:
+            # Rewrite the ground truth with the neurotransmitter column
+            df["neurotransmitter"] = df["nt_name"].astype("category").cat.codes
+            rewrite = True
+    if rewrite:
+        print("Rewriting ground truth")
+        train_gt.to_feather(train_gt_location)
+        val_gt.to_feather(val_gt_location)

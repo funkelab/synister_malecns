@@ -6,13 +6,15 @@ requires-python = ">=3.11,<3.19"
 dependencies = [
     "pandas",
     "gunpowder",
-    # "numpy<2",
     "numpy",
     "tqdm",
     "monai",
     "pyarrow",
-    "tensorboardX",
-    "funlib.learn.torch @ git+https://github.com/funkelab/funlib.learn.torch.git"
+    "funlib.learn.torch @ git+https://github.com/funkelab/funlib.learn.torch.git",
+    "hydra-core",
+    "omegaconf",
+    "scikit-learn",
+    "matplotlib", "protobuf", "tensorboard>=2.18.0,<3",
 ]
 version = "0.1.0"
 
@@ -21,7 +23,6 @@ channels = ["https://prefix.dev/conda-forge"]
 platforms = ["linux-64"]
 
 [tool.pixi.pypi-dependencies]
-malecns = { path = ".", editable = true }
 torch = { version = "*", index = "https://download.pytorch.org/whl/cu118" }
 torchvision = { version = "*", index = "https://download.pytorch.org/whl/cu118" }
 

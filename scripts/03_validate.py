@@ -1,129 +1,198 @@
-"""
-Run validation on a model checkpoint.
-"""
-
-import gunpowder as gp
-from funlib.learn.torch.models import Vgg3D
 import logging
+import numpy as np
 import pandas as pd
 import torch
 from pathlib import Path
-import numpy as np
 from tqdm import tqdm
+import zarr
+import hydra
+import hydra.utils as hu
+from omegaconf import DictConfig
+from torch import nn
 
 
-val_gt_location = "/nrs/funke/adjavond/projects/malecns/ground_truth/val_gt.feather"
-container = "/nrs/flyem/render/n5/Z0720_07m_CNS-dvid-coords.n5"
-dataset_raw = "s0"
-num_transmitters = 7
-eval_dir = "/nrs/funke/adjavond/projects/malecns/eval"
-input_shape = (80, 80, 80)
-voxel_size = (10, 10, 10)
-checkpoint_dir = "/nrs/funke/adjavond/projects/malecns/checkpoints"
-checkpoint_number = 140000
-batch_size = 1
+class ZarrDataset(torch.utils.data.Dataset):
+    def __init__(self, zarr_array, locations, ids, shape=(64, 64, 64), transform=None):
+        self.zarr_array = zarr_array
+        self.locations = locations
+        self.ids = ids
+        assert len(locations) == len(ids)
+        self.shape = shape
+        self.transform = transform
+
+    def __len__(self):
+        return len(self.locations)
+
+    def __getitem__(self, idx):
+        center = self.locations[idx]
+        corner = center - (np.array(self.shape) // 2)
+        array = np.array(
+            self.zarr_array[
+                corner[0] : corner[0] + self.shape[0],
+                corner[1] : corner[1] + self.shape[1],
+                corner[2] : corner[2] + self.shape[2],
+            ]
+        )[np.newaxis]
+        this_id = int(self.ids[idx])
+        if self.transform:
+            return self.transform(array), this_id
+        return array, this_id
+
+
+class Transform:
+    def __init__(self, mean, std, max_value=255):
+        self.mean = mean
+        self.std = std
+        self.max_value = max_value
+
+    def __call__(self, sample):
+        return torch.from_numpy(
+            ((sample / self.max_value) - self.mean) / self.std
+        ).float()
 
 
 @torch.no_grad()
 def validate(
+    model,
     val_gt_location,
     container,
-    dataset_raw,
-    num_transmitters,
-    eval_dir,
-    input_shape,
-    voxel_size,
-    checkpoint_dir,
+    dataset,
+    num_transmitters: int = 6,
+    experiment_dir: str = None,
+    checkpoint_number=100000,
+    nt_name="nt_name",
+    point_id="point_id",
+    num_workers=12,
+    input_shape=(80, 80, 80),
+    batch_size=32,
+    num_output_splits=10,
 ):
+    """
+    Run prediction on validation data.
+
+    Parameters
+    ----------
+    model : torch.nn.Module
+        Model to validate.
+    val_gt_location : str
+        Location of the validation ground truth. Expected to be a feather file.
+    container : str
+        Zarr container location.
+    dataset : str
+        Name of the dataset in the zarr container.
+    num_transmitters : int
+        Number of transmitters.
+    experiment_dir : str
+        Directory containing the experiment.
+        Checkpoints are expected to be there, under "checkpoints".
+        Evaluation results will be saved here, under "eval".
+    nt_name : str
+        Name of the column containing the transmitter names.
+    point_id : str
+        Name of the column containing the point ids.
+    num_workers : int
+        Number of workers to use for the dataloader.
+    input_shape : tuple
+        Shape of the input to the model.
+    batch_size : int
+        Batch size for validation.
+    num_output_splits : int
+        Number of splits to save the output in.
+        This ensures that the output does not take up too much memory.
+    """
     # Metadata
-    input_shape = gp.Coordinate(input_shape)
-    voxel_size = gp.Coordinate(voxel_size)
-    input_size = input_shape * voxel_size
+    experiment_dir = Path(experiment_dir)
+    checkpoint_dir = experiment_dir / "checkpoints"
     checkpoint = f"{checkpoint_dir}/model_checkpoint_{checkpoint_number}"
+    assert Path(checkpoint).exists(), f"Checkpoint {checkpoint} does not exist"
+    # location to store output
+    eval_dir = experiment_dir / "eval"
+    eval_dir.mkdir(exist_ok=True, parents=True)
 
     # Load the validation ground truth
     logging.info("Reading data...")
     df = pd.read_feather(val_gt_location)
-    # Convert the neurotransmitter names to integers
-    df["neurotransmitter"] = df["nt_name"].astype("category").cat.codes
-    # Multiply z, y, x by voxel size
-    df[["z", "y", "x"]] = df[["z", "y", "x"]].mul(voxel_size)
-    # Make sure that we have the right number of transmitters
-    assert len(df["neurotransmitter"].unique()) == num_transmitters
+    # TODO take into account the voxel size?
     # Get coordinate locations
     locations = df[["z", "y", "x"]].values
+    point_ids = df[point_id].values
     # Get the class names ordered
-    class_names_ordered = sorted(df["nt_name"].unique())
-
-    model = Vgg3D(
-        input_size=input_shape,
-        fmaps=24,
-        output_classes=num_transmitters,
-        downsample_factors=[(2, 2, 2), (2, 2, 2), (2, 2, 2), (2, 2, 2)],
-    )
+    class_names_ordered = sorted(df[nt_name].unique())
+    assert len(class_names_ordered) == num_transmitters
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
+    # Load checkpoint
+    model.load_state_dict(torch.load(checkpoint)["model_state_dict"])
+    # Move to device, and use DataParallel if available
+    num_gpus = torch.cuda.device_count()
+    logging.info(f"There are {num_gpus} GPUs available")
     model.to(device)
+    model = nn.DataParallel(model, device_ids=list(range(num_gpus)))
+    # Set to eval mode
     model.eval()
 
-    logging.info("Preparing pipeline")
-    raw = gp.ArrayKey("RAW")
-    prediction = gp.ArrayKey("PREDICTION")
+    z = zarr.open(container, mode="r")[dataset]
+    assert isinstance(z, zarr.core.Array)
+    # Get datatype
+    datatype = z.dtype
+    max_value = np.iinfo(datatype).max
+    transform = Transform(mean=0.5, std=0.5, max_value=max_value)
 
-    pipeline = gp.ZarrSource(
-        container,
-        datasets={raw: dataset_raw},
-        array_specs={raw: gp.ArraySpec(interpolatable=True, voxel_size=voxel_size)},
+    zarr_dataset = ZarrDataset(
+        z, locations, point_ids, shape=input_shape, transform=transform
+    )
+    dataloader = torch.utils.data.DataLoader(
+        zarr_dataset,
+        batch_size=batch_size,
+        drop_last=False,
+        shuffle=False,
+        num_workers=num_workers * num_gpus,
     )
 
-    pipeline += gp.SpecifiedLocation(locations, choose_randomly=False)
-    pipeline += gp.Normalize(raw)
-    pipeline += gp.IntensityScaleShift(raw, 2, -1)
-    pipeline += gp.Stack(batch_size)
-    pipeline += gp.Unsqueeze([raw], axis=1)
+    samples_per_output = len(dataloader) // num_output_splits
 
-    pipeline += gp.torch.Predict(
-        model,
-        inputs={0: raw},
-        outputs={0: prediction},
-        array_specs={prediction: gp.ArraySpec(nonspatial=True)},
-        device=device,
-        checkpoint=checkpoint,
+    results = []
+    i = 0
+    with torch.inference_mode():
+        for inputs, ids in tqdm(dataloader, total=len(dataloader)):
+            inputs = inputs.to(device)
+            outputs = model(inputs)
+            outputs = torch.nn.functional.softmax(outputs, dim=1)
+            ids = ids.cpu().numpy().astype(np.int64)  # Ensure full precision for IDs
+            results.append(zip(ids, *outputs.cpu().numpy()))
+            if len(results) >= samples_per_output:
+                # Save the results
+                output_file = eval_dir / f"predictions_{checkpoint_number}_{i}.feather"
+                pd.DataFrame(
+                    np.vstack(results), columns=["id", *class_names_ordered]
+                ).to_feather(output_file)
+                results = []
+                i += 1
+                logging.info(f"Intermediate results saved to {output_file}")
+
+
+@hydra.main(config_path="../config", config_name="validate")
+def main(cfg: DictConfig):
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     )
+    # Remove logging from gunpowder
+    logging.getLogger("gunpowder").setLevel(logging.WARNING)
 
-    request = gp.BatchRequest()
-    request.add(raw, input_size)
-    request[prediction] = gp.ArraySpec(nonspatial=True)
+    # Load the model
+    model = hu.instantiate(cfg.model, _convert_="partial")
+    # training data
+    validation_data = cfg.gt.val
 
-    predictions = []
-    logging.info("Starting prediction...")
-    with gp.build(pipeline):
-        for i in tqdm(range(0, len(locations) + batch_size, batch_size)):
-            batch = pipeline.request_batch(request)
-            predictions.append(batch[prediction].data)
-
-    # Add the predictions to the dataframe
-    predictions = np.concatenate(predictions)[
-        : len(locations)
-    ]  # num_transmitters x num_samples
-    for i, nt_name in enumerate(class_names_ordered):
-        df[f"p_{nt_name}"] = predictions[i]
-
-    # Save the dataframe to the eval directory
-    eval_dir = Path(eval_dir)
-    eval_dir.mkdir(exist_ok=True, parents=True)
-    df.to_feather(eval_dir / f"val_predictions_{checkpoint_number}.feather")
+    # run validation
+    validate(
+        model=model,
+        # Get the data location
+        val_gt_location=validation_data,
+        **cfg.validate,
+    )
 
 
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO)
-    validate(
-        val_gt_location,
-        container,
-        dataset_raw,
-        num_transmitters,
-        eval_dir,
-        input_shape,
-        voxel_size,
-        checkpoint_dir,
-    )
+    main()

@@ -255,8 +255,6 @@ def main(cfg: DictConfig):
     # Remove logging from gunpowder
     logging.getLogger("gunpowder").setLevel(logging.WARNING)
 
-    # make the model have tuples
-
     # Load the model
     model = instantiate(cfg.model, _convert_="partial")
     # training data

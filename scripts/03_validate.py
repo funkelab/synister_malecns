@@ -152,6 +152,7 @@ def validate(
     samples_per_output = len(dataloader) // num_output_splits
 
     results = []
+    identifiers = []
     i = 0
     with torch.inference_mode():
         for inputs, ids in tqdm(dataloader, total=len(dataloader)):
@@ -159,14 +160,16 @@ def validate(
             outputs = model(inputs)
             outputs = torch.nn.functional.softmax(outputs, dim=1)
             ids = ids.cpu().numpy().astype(np.int64)  # Ensure full precision for IDs
-            results.append(zip(ids, *outputs.cpu().numpy()))
+            identifiers.append(ids)
+            results.append(outputs.cpu().numpy())
             if len(results) >= samples_per_output:
                 # Save the results
                 output_file = eval_dir / f"predictions_{checkpoint_number}_{i}.feather"
-                pd.DataFrame(
-                    np.vstack(results), columns=["id", *class_names_ordered]
-                ).to_feather(output_file)
+                to_out = pd.DataFrame(np.vstack(results), columns=class_names_ordered)
+                to_out["id"] = np.hstack(identifiers)
+                to_out.to_feather(output_file)
                 results = []
+                identifiers = []
                 i += 1
                 logging.info(f"Intermediate results saved to {output_file}")
 

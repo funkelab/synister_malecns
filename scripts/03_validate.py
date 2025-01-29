@@ -66,6 +66,9 @@ def validate(
     input_shape=(80, 80, 80),
     batch_size=32,
     num_output_splits=10,
+    num_partitions: int = 1,
+    partition_id: int = 1,
+    output_dir: str = None,
 ):
     """
     Run prediction on validation data.
@@ -85,7 +88,7 @@ def validate(
     experiment_dir : str
         Directory containing the experiment.
         Checkpoints are expected to be there, under "checkpoints".
-        Evaluation results will be saved here, under "eval".
+        Evaluation results will be saved here, under "eval", unless output_dir is specified.
     nt_name : str
         Name of the column containing the transmitter names.
     point_id : str
@@ -99,6 +102,12 @@ def validate(
     num_output_splits : int
         Number of splits to save the output in.
         This ensures that the output does not take up too much memory.
+    num_partitions : int
+        Number of partitions to split the validation data into for distributed inference.
+    partition_id : int
+        ID of the partition to validate (1-indexed).
+    output_dir : str
+        Directory to store the evaluation results in.
     """
     # Metadata
     experiment_dir = Path(experiment_dir)
@@ -106,7 +115,10 @@ def validate(
     checkpoint = f"{checkpoint_dir}/model_checkpoint_{checkpoint_number}"
     assert Path(checkpoint).exists(), f"Checkpoint {checkpoint} does not exist"
     # location to store output
-    eval_dir = experiment_dir / "eval"
+    if output_dir is None:
+        eval_dir = experiment_dir / "eval"
+    else:
+        eval_dir = Path(output_dir)
     eval_dir.mkdir(exist_ok=True, parents=True)
 
     # Load the validation ground truth
@@ -130,6 +142,22 @@ def validate(
             "octopamine",
             "serotonin",
         ]
+
+    # Split the validation data into partitions
+    partition_suffix = ''
+    if num_partitions > 1:
+        assert partition_id <= num_partitions
+        num_samples = len(locations)
+        samples_per_partition = np.ceil(
+            num_samples / num_partitions).astype(int)
+        start_idx = (partition_id - 1) * samples_per_partition
+        end_idx = start_idx + samples_per_partition
+        end_idx = min(end_idx, num_samples)
+        locations = locations[start_idx:end_idx, :]
+        point_ids = point_ids[start_idx:end_idx]
+
+        partition_padding = len(str(num_partitions))
+        partition_suffix = f'_{partition_id:0{partition_padding}d}'
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
     # Load checkpoint
@@ -175,7 +203,7 @@ def validate(
             results.append(outputs.cpu().numpy())
             if len(results) >= samples_per_output:
                 # Save the results
-                output_file = eval_dir / f"predictions_{checkpoint_number}_{i}.feather"
+                output_file = eval_dir / f"predictions_{checkpoint_number}{partition_suffix}_{i}.feather"
                 to_out = pd.DataFrame(np.vstack(results), columns=class_names_ordered)
                 to_out["id"] = np.hstack(identifiers)
                 to_out.to_feather(output_file)
@@ -199,12 +227,25 @@ def main(cfg: DictConfig):
     # training data
     validation_data = cfg.gt.val
 
+    num_partitions = 1
+    partition_id = 1
+    if "num_partitions" in cfg:
+        num_partitions = cfg.num_partitions
+    if "partition_id" in cfg:
+        partition_id = cfg.partition_id
+    output_dir = None
+    if "output_dir" in cfg:
+        output_dir = cfg.output_dir
+
     # run validation
     validate(
         model=model,
         # Get the data location
         val_gt_location=validation_data,
         **cfg.validate,
+        num_partitions=num_partitions,
+        partition_id=partition_id,
+        output_dir=output_dir,
     )
 
 

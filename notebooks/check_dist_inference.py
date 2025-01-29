@@ -69,5 +69,18 @@ if __name__ == '__main__':
     assert output.shape[0] == df.shape[0], \
         f'expected: {df.shape[0]}, actual: {output.shape[0]}'
 
-    # TODO: check partitioning on small test data
-    # pixi run python scripts/03_validate.py +exp=gbh +infer=test +num_partitions=4 +partition_id=1
+    # check partitioning on small test data
+    output_dir = f'{base_output_dir}/dist_infer_test'
+    for ii in range(4):
+        subprocess.run(f'{cmd} +output_dir={output_dir} '
+                       '+infer=test '
+                       '+num_partitions=4 '
+                       f'+partition_id={ii+1} '
+                       'validate.num_output_splits=1', shell=True)
+
+    eval_dir = Path(output_dir)
+    output_dist = get_output(eval_dir)
+
+    assert np.array_equal(output['id'].values, output_dist['id'].values)
+    assert np.allclose(output[nt].values, output_dist[nt].values,
+                       atol=1e-4)

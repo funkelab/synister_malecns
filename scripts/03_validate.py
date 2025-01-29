@@ -117,8 +117,19 @@ def validate(
     locations = df[["z", "y", "x"]].values
     point_ids = df[point_id].values
     # Get the class names ordered
-    class_names_ordered = sorted(df[nt_name].unique())
-    assert len(class_names_ordered) == num_transmitters
+    if nt_name is not None:
+        class_names_ordered = sorted(df[nt_name].unique())
+        assert len(class_names_ordered) == num_transmitters
+    else:
+        class_names_ordered = [
+            "acetylcholine",
+            "dopamine",
+            "gaba",
+            "glutamate",
+            "histamine",
+            "octopamine",
+            "serotonin",
+        ]
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
     # Load checkpoint

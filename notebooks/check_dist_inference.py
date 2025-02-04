@@ -15,7 +15,7 @@ def get_output(eval_dir):
 
 if __name__ == '__main__':
     base_output_dir = '/nrs/flyem/huangg/malecns/test/'
-    cmd = "pixi run python scripts/03_validate.py"
+    cmd = "pixi run python scripts/03_inference.py"
 
     # check partitioning on validation data generates correct results
     output_dir = f'{base_output_dir}/val_test'

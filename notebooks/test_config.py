@@ -1,16 +1,26 @@
 """
-Get hyperparameters from configuration file with hydra.
+Get hyperparameters from configuration file with OmegaConf.
 """
 
-import hydra
-from hydra.core.hydra_config import HydraConfig
-from omegaconf import DictConfig
+import argparse
+from omegaconf import OmegaConf
 from pprint import pprint
 
 
-@hydra.main(version_base=None, config_path="../config", config_name="config")
-def test_config(cfg: DictConfig) -> None:
-    print(f"Output directory: {HydraConfig.get().runtime.output_dir}")
+def test_config():
+    parser = argparse.ArgumentParser(description="Test configuration loading")
+    parser.add_argument(
+        "--config",
+        type=str,
+        default="../config.yaml",
+        help="Path to configuration file",
+    )
+    args = parser.parse_args()
+
+    # Load and print configuration
+    cfg = OmegaConf.load(args.config)
+    print("Configuration loaded successfully:")
+    pprint(OmegaConf.to_yaml(cfg))
 
 
 if __name__ == "__main__":

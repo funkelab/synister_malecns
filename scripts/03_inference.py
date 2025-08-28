@@ -5,10 +5,36 @@ import torch
 from pathlib import Path
 from tqdm import tqdm
 import zarr
-import hydra
-import hydra.utils as hu
-from omegaconf import DictConfig
+import argparse
+from omegaconf import OmegaConf
 from torch import nn
+from monai.networks.nets import EfficientNetBN
+from funlib.learn.torch.models import Vgg3D
+
+
+def create_model(model_config, gt_config):
+    """Create model based on configuration."""
+    model_type = model_config.type
+
+    if model_type == "vgg":
+        config = model_config.vgg
+        return Vgg3D(
+            input_size=config.input_size,
+            fmaps=config.fmaps,
+            downsample_factors=[tuple(df) for df in config.downsample_factors],
+            output_classes=gt_config.num_transmitters,
+        )
+    elif model_type == "efficient_net":
+        config = model_config.efficient_net
+        return EfficientNetBN(
+            model_name=config.name,
+            pretrained=config.pretrained,
+            spatial_dims=config.spatial_dims,
+            in_channels=config.in_channels,
+            num_classes=gt_config.num_transmitters,
+        )
+    else:
+        raise ValueError(f"Unknown model type: {model_type}")
 
 
 class ZarrDataset(torch.utils.data.Dataset):
@@ -150,12 +176,11 @@ def validate(
         ]
 
     # Split the validation data into partitions
-    partition_suffix = ''
+    partition_suffix = ""
     if num_partitions > 1:
         assert partition_id <= num_partitions
         num_samples = len(locations)
-        samples_per_partition = np.ceil(
-            num_samples / num_partitions).astype(int)
+        samples_per_partition = np.ceil(num_samples / num_partitions).astype(int)
         start_idx = (partition_id - 1) * samples_per_partition
         end_idx = start_idx + samples_per_partition
         end_idx = min(end_idx, num_samples)
@@ -163,7 +188,7 @@ def validate(
         point_ids = point_ids[start_idx:end_idx]
 
         partition_padding = len(str(num_partitions))
-        partition_suffix = f'_{partition_id:0{partition_padding}d}'
+        partition_suffix = f"_{partition_id:0{partition_padding}d}"
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
     # Load checkpoint
@@ -226,8 +251,35 @@ def validate(
         save_output(results, identifiers, class_names_ordered, output_file)
         logging.info(f"Intermediate results saved to {output_file}")
 
-@hydra.main(config_path="../config", config_name="validate")
-def main(cfg: DictConfig):
+
+def main():
+    parser = argparse.ArgumentParser(description="Run validation/inference")
+    parser.add_argument(
+        "--config",
+        type=str,
+        default="../config.yaml",
+        help="Path to configuration file",
+    )
+    parser.add_argument(
+        "--num_partitions",
+        type=int,
+        default=1,
+        help="Number of partitions for distributed inference",
+    )
+    parser.add_argument(
+        "--partition_id", type=int, default=1, help="Current partition ID"
+    )
+    parser.add_argument("--output_dir", type=str, help="Output directory for results")
+    parser.add_argument(
+        "--full_inference",
+        action="store_true",
+        help="Run full brain-wide inference instead of validation",
+    )
+    args = parser.parse_args()
+
+    # Load configuration
+    cfg = OmegaConf.load(args.config)
+
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
@@ -236,29 +288,27 @@ def main(cfg: DictConfig):
     logging.getLogger("gunpowder").setLevel(logging.WARNING)
 
     # Load the model
-    model = hu.instantiate(cfg.model, _convert_="partial")
-    # training data
-    validation_data = cfg.gt.val
+    model = create_model(cfg.model, cfg.gt)
 
-    num_partitions = 1
-    partition_id = 1
-    if "num_partitions" in cfg:
-        num_partitions = cfg.num_partitions
-    if "partition_id" in cfg:
-        partition_id = cfg.partition_id
-    output_dir = None
-    if "output_dir" in cfg:
-        output_dir = cfg.output_dir
+    # Determine validation data source
+    if args.full_inference and "infer" in cfg and "full" in cfg.infer:
+        validation_data = cfg.infer.full.gt_val
+    else:
+        validation_data = cfg.gt.val
 
     # run validation
     validate(
         model=model,
-        # Get the data location
         val_gt_location=validation_data,
+        container=cfg.data.container,
+        dataset=cfg.data.dataset,
+        num_transmitters=cfg.gt.num_transmitters,
+        nt_name=cfg.gt.nt_name,
+        point_id=cfg.gt.point_id,
+        num_partitions=args.num_partitions,
+        partition_id=args.partition_id,
+        output_dir=args.output_dir,
         **cfg.validate,
-        num_partitions=num_partitions,
-        partition_id=partition_id,
-        output_dir=output_dir,
     )
 
 

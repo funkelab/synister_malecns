@@ -4,19 +4,36 @@ import numpy as np
 import pandas as pd
 from tqdm import tqdm
 import logging
+import argparse
 from monai.networks.nets import EfficientNetBN
 from funlib.learn.torch.models import Vgg3D
 from pathlib import Path
-from hydra.utils import instantiate
-from omegaconf import DictConfig, OmegaConf
-import hydra
+from omegaconf import OmegaConf
 
 
-def resolve_tuple(*args):
-    return tuple(args)
+def create_model(model_config, gt_config):
+    """Create model based on configuration."""
+    model_type = model_config.type
 
-
-OmegaConf.register_resolver("as_tuple", resolve_tuple)
+    if model_type == "vgg":
+        config = model_config.vgg
+        return Vgg3D(
+            input_size=config.input_size,
+            fmaps=config.fmaps,
+            downsample_factors=[tuple(df) for df in config.downsample_factors],
+            output_classes=gt_config.num_transmitters,
+        )
+    elif model_type == "efficient_net":
+        config = model_config.efficient_net
+        return EfficientNetBN(
+            model_name=config.name,
+            pretrained=config.pretrained,
+            spatial_dims=config.spatial_dims,
+            in_channels=config.in_channels,
+            num_classes=gt_config.num_transmitters,
+        )
+    else:
+        raise ValueError(f"Unknown model type: {model_type}")
 
 
 class AddLabel(gp.BatchFilter):
@@ -246,8 +263,21 @@ def train(
             batch = pipeline.request_batch(request)
 
 
-@hydra.main(config_path="../config", config_name="config")
-def main(cfg: DictConfig):
+def main():
+    parser = argparse.ArgumentParser(
+        description="Train neurotransmitter prediction model"
+    )
+    parser.add_argument(
+        "--config",
+        type=str,
+        default="../config.yaml",
+        help="Path to configuration file",
+    )
+    args = parser.parse_args()
+
+    # Load configuration
+    cfg = OmegaConf.load(args.config)
+
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
@@ -256,15 +286,18 @@ def main(cfg: DictConfig):
     logging.getLogger("gunpowder").setLevel(logging.WARNING)
 
     # Load the model
-    model = instantiate(cfg.model, _convert_="partial")
+    model = create_model(cfg.model, cfg.gt)
     # training data
     training_data = cfg.gt.train
 
     # Train the model
     train(
         model=model,
-        # Get the data location
         file_path=training_data,
+        container=cfg.data.container,
+        dataset=cfg.data.dataset,
+        voxel_size=cfg.data.voxel_size,
+        num_transmitters=cfg.gt.num_transmitters,
         **cfg.train,
     )
 

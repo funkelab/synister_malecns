@@ -1,5 +1,0 @@
-# @package _global_
-
-gt:
-  val: /groups/flyem/data/scratchspace/flyemflows/cns-full/neurotransmitters/syn_v5.2_tbars.feather
-  nt_name: null

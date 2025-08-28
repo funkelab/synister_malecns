@@ -3,8 +3,8 @@ import matplotlib.pyplot as plt
 from sklearn.model_selection import train_test_split
 from pathlib import Path
 import logging
-from omegaconf import DictConfig
-import hydra
+import argparse
+from omegaconf import OmegaConf
 
 
 def split_data(
@@ -82,8 +82,21 @@ def split_data(
     return train_gt, val_gt
 
 
-@hydra.main(config_path="../config", config_name="config")
-def main(cfg: DictConfig):
+def main():
+    parser = argparse.ArgumentParser(
+        description="Split ground truth data into train/val sets"
+    )
+    parser.add_argument(
+        "--config",
+        type=str,
+        default="../config.yaml",
+        help="Path to configuration file",
+    )
+    args = parser.parse_args()
+
+    # Load configuration
+    cfg = OmegaConf.load(args.config)
+
     # The information for this script is in cfg.gt
     logging.basicConfig(
         level=logging.INFO,

@@ -135,11 +135,15 @@ class ZarrDataset(Dataset):
                 self.class_names = {
                     i: str(label) for i, label in enumerate(unique_labels)
                 }
-            self.weights = (
-                class_weights
-                if class_weights is not None
-                else compute_class_weights(self.labels, len(self.class_names))
-            )
+            # if the class weights are already a list or tensor, use them directly
+            if isinstance(class_weights, (list, torch.Tensor)):
+                self.weights = torch.tensor(class_weights, dtype=torch.float32)
+            elif class_weights is True:
+                # Compute class weights from data
+                self.weights = compute_class_weights(self.labels, len(self.class_names))
+            else:
+                # Return all ones
+                self.weights = torch.ones(len(self.class_names), dtype=torch.float32)
         else:
             self.class_names = None
             self.weights = None

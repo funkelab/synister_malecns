@@ -6,10 +6,10 @@ from torch.utils.data import Dataset
 from monai.transforms import (
     Compose,
     ScaleIntensity,
-    RandRotate90,
     RandAxisFlip,
     RandScaleIntensityFixedMean,
     RandShiftIntensity,
+    RandAffine,
 )
 
 
@@ -19,7 +19,13 @@ def train_transform():
             ScaleIntensity(minv=-1, maxv=1),
             # Augmentations
             RandAxisFlip(prob=0.5),
-            RandRotate90(prob=0.5, spatial_axes=(1, 2, 3)),
+            RandAffine(
+                prob=0.5,
+                rotate_range=(np.pi, np.pi, np.pi),
+                shear_range=(0.1, 0.1, 0.1),
+                translate_range=(10, 10, 10),
+                scale_range=(0.1, 0.1, 0.1),
+            ),
             RandScaleIntensityFixedMean(prob=0.5, factors=0.2),
             RandShiftIntensity(prob=0.5, offsets=0.2),
         ]

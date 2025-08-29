@@ -5,7 +5,6 @@ import zarr
 from torch.utils.data import Dataset
 from monai.transforms import (
     Compose,
-    EnsureChannelFirst,
     ScaleIntensity,
     RandRotate90,
     RandAxisFlip,
@@ -17,11 +16,10 @@ from monai.transforms import (
 def train_transform():
     transform = Compose(
         [
-            EnsureChannelFirst(channel_dim=-1),
             ScaleIntensity(minv=-1, maxv=1),
             # Augmentations
-            RandAxisFlip(prob=0.5),
-            RandRotate90(prob=0.5, spatial_axes=(0, 1)),
+            RandAxisFlip(prob=0.5, spatial_axes=(1, 2, 3)),
+            RandRotate90(prob=0.5, spatial_axes=(1, 2, 3)),
             RandScaleIntensityFixedMean(prob=0.5, factors=0.2),
             RandShiftIntensity(prob=0.5, offsets=0.2),
         ]
@@ -32,7 +30,6 @@ def train_transform():
 def test_transform():
     transform = Compose(
         [
-            EnsureChannelFirst(channel_dim=-1),
             ScaleIntensity(minv=-1, maxv=1),
         ]
     )
@@ -169,7 +166,9 @@ class ZarrDataset(Dataset):
                 corner[1] : corner[1] + self.shape[1],
                 corner[2] : corner[2] + self.shape[2],
             ]
-        )
+        )[
+            np.newaxis, ...
+        ]  # add channel axis as first dimension
 
         this_id = int(self.ids[idx])
 

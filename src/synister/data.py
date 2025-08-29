@@ -18,7 +18,7 @@ def train_transform():
         [
             ScaleIntensity(minv=-1, maxv=1),
             # Augmentations
-            RandAxisFlip(prob=0.5, spatial_axes=(1, 2, 3)),
+            RandAxisFlip(prob=0.5),
             RandRotate90(prob=0.5, spatial_axes=(1, 2, 3)),
             RandScaleIntensityFixedMean(prob=0.5, factors=0.2),
             RandShiftIntensity(prob=0.5, offsets=0.2),

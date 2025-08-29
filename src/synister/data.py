@@ -169,9 +169,7 @@ class ZarrDataset(Dataset):
                 corner[1] : corner[1] + self.shape[1],
                 corner[2] : corner[2] + self.shape[2],
             ]
-        )[
-            np.newaxis
-        ]  # Add channel dimension
+        )
 
         this_id = int(self.ids[idx])
 

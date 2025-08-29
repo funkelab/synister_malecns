@@ -95,6 +95,7 @@ class ZarrDataset(Dataset):
         self.zarr_array = zarr_array
         self.shape = shape
         self.transform = transform
+        self.locations = metadata_dataframe[location_columns].values
         self.labels = None
         self.ids = None
         if sample_weights_column:
@@ -106,7 +107,6 @@ class ZarrDataset(Dataset):
         else:
             # Sample weights for each location, if provided, else set to ones
             self.sample_weights = torch.ones(len(self.locations), dtype=torch.float32)
-        self.locations = metadata_dataframe[location_columns].values
         if id_column is not None:
             try:
                 self.ids = metadata_dataframe[id_column].values

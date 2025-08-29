@@ -59,16 +59,15 @@ class ZarrDataset(Dataset):
     def __init__(
         self,
         zarr_array,
-        metadata_path=None,
-        locations=None,
-        ids=None,
-        labels=None,
+        metadata_dataframe: pd.DataFrame,
         label_column="neurotransmitter",
         location_columns=["z", "y", "x"],
         id_column="point_id",
         shape=(64, 64, 64),
         transform=None,
         classes=None,
+        sample_weights_column=None,
+        class_weights=None,
     ):
         """
         Dataset to load samples from a zarr array based on locations specified in a ground truth file.
@@ -76,15 +75,9 @@ class ZarrDataset(Dataset):
          Parameters:
          -----------
          zarr_array : str or zarr.Array
-                The zarr array containing the volume data.
-         metadata_path : str, optional
-             Path to feather file containing ground truth data
-         locations : array-like, optional
-             Direct array of locations (z, y, x). Used if metadata_path is None
-         ids : array-like, optional
-             Direct array of IDs. Used if metadata_path is None
-         labels : array-like, optional
-             Direct array of labels. Used if metadata_path is None
+            The zarr array containing the volume data.
+         metadata_dataframe : pd.DataFrame
+            DataFrame containing metadata with locations and labels
          label_column : str
              Column name in metadata to use for labels (default: "neurotransmitter")
          location_columns : list
@@ -102,78 +95,56 @@ class ZarrDataset(Dataset):
         self.zarr_array = zarr_array
         self.shape = shape
         self.transform = transform
-        self.label_column = label_column
-        self.location_columns = location_columns
-        self.id_column = id_column
-
-        if metadata_path is not None:
-            # Load from ground truth metadata
-            self.locations, self.ids, self.labels, self.class_names = (
-                self._read_metadata(
-                    metadata_path, classes, label_column, location_columns, id_column
-                )
-            )
-            self.weights = compute_class_weights(self.labels, len(self.class_names))
-            self.has_labels = True
-        else:
-            # Use provided arrays directly
-            if locations is None or ids is None:
+        self.labels = None
+        self.ids = None
+        if sample_weights_column:
+            if sample_weights_column not in metadata_dataframe.columns:
                 raise ValueError(
-                    "Must provide either metadata_path or both locations and ids"
+                    f"Column '{sample_weights_column}' not found in metadata DataFrame."
+                )
+            self.sample_weights = metadata_dataframe[sample_weights_column].values
+        else:
+            # Sample weights for each location, if provided, else set to ones
+            self.sample_weights = torch.ones(len(self.locations), dtype=torch.float32)
+        self.locations = metadata_dataframe[location_columns].values
+        if id_column is not None:
+            try:
+                self.ids = metadata_dataframe[id_column].values
+            except KeyError:
+                raise KeyError(
+                    f"ID column '{id_column}' not found in metadata DataFrame."
+                )
+        if label_column is not None:
+            try:
+                self.labels = (
+                    metadata_dataframe[label_column].astype("category").cat.codes.values
+                )
+            except KeyError:
+                raise KeyError(
+                    f"Label column '{label_column}' not found in metadata DataFrame."
                 )
 
-            self.locations = np.array(locations)
-            self.ids = np.array(ids)
-            self.labels = np.array(labels) if labels is not None else None
-            self.has_labels = labels is not None
+        self.has_labels = self.labels is not None
 
-            if self.has_labels:
-                # Create class mapping from unique labels
-                unique_labels = np.unique(self.labels)
-                if classes is not None:
-                    self.class_names = {i: name for i, name in enumerate(classes)}
-                else:
-                    self.class_names = {
-                        i: str(label) for i, label in enumerate(unique_labels)
-                    }
-                self.weights = compute_class_weights(self.labels, len(self.class_names))
+        if self.has_labels:
+            # Create class mapping from unique labels
+            unique_labels = np.unique(self.labels)
+            if classes is not None:
+                self.class_names = {i: name for i, name in enumerate(classes)}
             else:
-                self.class_names = None
-                self.weights = None
+                self.class_names = {
+                    i: str(label) for i, label in enumerate(unique_labels)
+                }
+            self.weights = class_weights or compute_class_weights(
+                self.labels, len(self.class_names)
+            )
+        else:
+            self.class_names = None
+            self.weights = None
 
         assert len(self.locations) == len(self.ids)
         if self.has_labels:
             assert len(self.locations) == len(self.labels)
-
-    def _read_metadata(
-        self, metadata_path, classes, label_column, location_columns, id_column
-    ):
-        """
-        Reads metadata from a Feather file and extracts locations, IDs, and labels.
-        """
-        metadata = pd.read_feather(metadata_path)
-
-        # Extract locations
-        locations = metadata[location_columns].values
-        # Extract IDs
-        ids = metadata[id_column].values
-        # Handle labels
-        if label_column in metadata.columns:
-            # Get all available class names from the metadata column
-            available_classes = metadata[label_column].astype("category").cat.categories
-            if classes is None:
-                classes = available_classes
-
-            # Create class name mapping
-            class_names = {i: name for i, name in enumerate(classes)}
-            # Convert labels to numerical values
-            labels = metadata[label_column].astype("category").cat.codes.values
-        else:
-            # No labels available
-            labels = None
-            class_names = None
-
-        return locations, ids, labels, class_names
 
     def __len__(self):
         return len(self.locations)

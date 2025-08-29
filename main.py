@@ -1,8 +1,4 @@
 import os
-
-# Enable MPS fallback for unsupported operations - MUST be set before importing torch
-os.environ["PYTORCH_ENABLE_MPS_FALLBACK"] = "1"
-
 from accelerate import Accelerator
 from accelerate.utils import set_seed
 from synister.data import ZarrDataset, train_transform, test_transform
@@ -15,6 +11,10 @@ from synister.train import (
     store_metrics,
     compute_val_metrics,
 )
+from synister.inference import (
+    run_inference,
+    get_epoch_metrics,
+)
 import logging
 from monai.networks.nets import resnet
 import numpy as np
@@ -22,6 +22,8 @@ from omegaconf import OmegaConf
 import pandas as pd
 from pathlib import Path
 import torch
+from torch.utils.data import WeightedRandomSampler
+from typing import Union
 import typer
 from typing import Optional, Annotated
 import zarr
@@ -39,14 +41,26 @@ def load_config(cfg: str) -> OmegaConf:
     return config
 
 
-def load_dataset(cfg: OmegaConf, split="train") -> ZarrDataset:
+def load_dataset(
+    cfg: OmegaConf,
+    split: str = "train",
+    inference=False,
+    class_weights: Union[torch.Tensor, None] = None,
+    sample_weights_column: Optional[str] = None,
+    classes: Optional[list] = None,
+    metadata_df: Optional[pd.DataFrame] = None,
+) -> ZarrDataset:
     """
     Load the dataset based on the configuration.
 
     Uses the `data` part of the configuration file.
     """
-
+    if metadata_df is None:
+        metadata_df = pd.read_feather(cfg.gt[split])
     transform = train_transform() if split == "train" else test_transform()
+    # No class weights for inference
+    if inference:
+        class_weights = False
 
     # Open zarr container and dataset
     zarr_container = zarr.open(cfg.data.container, mode="r")
@@ -54,19 +68,16 @@ def load_dataset(cfg: OmegaConf, split="train") -> ZarrDataset:
 
     return ZarrDataset(
         zarr_array=zarr_array,
-        metadata_path=cfg.gt[split],
+        metadata_dataframe=metadata_df,
         label_column=cfg.gt.nt_name,  # Use the neurotransmitter name column
-        location_columns=[
-            cfg.gt.z_col,
-            cfg.gt.y_col,
-            cfg.gt.x_col,
-        ],  # Use config column names
         id_column=cfg.gt.point_id,
         shape=(
             cfg.train.input_shape if hasattr(cfg.train, "input_shape") else (80, 80, 80)
         ),
         transform=transform,
-        classes=None,  # Let the dataset determine classes from the data
+        classes=classes,
+        class_weights=class_weights,
+        sample_weights_column=sample_weights_column,
     )
 
 
@@ -121,21 +132,27 @@ def train(
     # Initialize accelerator
     set_seed(config.seed)
     accelerator = Accelerator()
-    dataset = load_dataset(config, split="train")
+    dataset = load_dataset(
+        config,
+        split="train",
+        class_weights=config.train.get("class_weights", True),
+        sample_weights_column=config.train.get("sample_weights_column", None),
+    )
     val_dataset = load_dataset(config, split="val")
     # Dataloaders
     dataloader = torch.utils.data.DataLoader(
         dataset,
         batch_size=config.train.batch_size,
-        shuffle=True,
-        num_workers=0,
+        sampler=WeightedRandomSampler(
+            dataset.sample_weights if dataset.sample_weights is not None else None,
+            num_samples=len(dataset),
+        ),
         pin_memory=True,
     )
     val_dataloader = torch.utils.data.DataLoader(
         val_dataset,
         batch_size=config.validate.batch_size,
         shuffle=False,
-        num_workers=0,
         pin_memory=True,
     )
     # Initialize model, optimizer
@@ -211,31 +228,109 @@ def report(cfg: str = "config.yaml", epoch: int = None, metric="balanced_accurac
     config = load_config(cfg)
     # Load the metrics
     metrics_path = Path(config.train.base) / "metrics"
-    if not metrics_path.exists():
-        logging.error(f"Metrics path {metrics_path} does not exist.")
-        return
-    metrics = pd.read_csv(metrics_path / "training_metrics.csv")
-    # Set the epoch as the index
-    metrics.set_index("epoch", inplace=True)
-    if epoch is None:
-        # Select and print the epoch with the highest metric
-        epoch = metrics[metric].idxmax()
-        print(f"Selected epoch {epoch} with highest {metric}: {metrics[metric].max()}")
-
+    metrics, epoch = get_epoch_metrics(
+        metrics_directory=metrics_path, epoch=epoch, metric=metric
+    )
     print(f"Results for epoch {epoch}:")
-    for name, value in metrics.loc[epoch].to_dict().items():
+    for name, value in metrics.items():
         print(f"\t- {name}: {value}")
     # Get the confusion matrix from the file
     confusion_matrix = np.loadtxt(metrics_path / f"confusion_matrix_epoch_{epoch}.txt")
     print()
     print("Confusion Matrix:")
     print(confusion_matrix)
+    return
 
 
-def inference(cfg: str):
+@app.command()
+def inference(
+    locations_file: str,
+    cfg: str = "config.yaml",
+    epoch: int = None,
+    output: str = "predictions.feather",
+    start_index: int = 0,
+    end_index: Optional[int] = None,
+    metric: str = "balanced_accuracy",
+):
+    """
+    Run inference on the model using the configuration.
+
+    Can be used in parallel by multiple processes by setting the `start_index` and `end_index` parameters.
+    In that case, make sure to also set the `output` file to a unique name for each process, otherwise they will overwrite each other.
+
+    Arguments:
+        locations_file: Path to the file containing locations for inference.
+        This should be a feather file with at least 'x', 'y', 'z' columns.
+        cfg: Path to the configuration file.
+        epoch: Optional; if provided, will use the model from this epoch.
+        output: Path to save the predictions to. Defaults to 'predictions.feather'.
+            This will save the predictions in a feather file with 'x', 'y', 'z', and one column for each neurotransmitter class (softmax probabilities).
+            It will also include a 'predicted_neurotransmitter' column.
+        start_index: Optional; start index for the locations to process.
+        end_index: Optional; end index for the locations to process. If not provided, will process all locations.
+    """
     config = load_config(cfg)
-    print("Running inference with configuration:", config)
-    # Here you would implement the inference logic using the config
+    set_seed(config.seed)
+    # Set up the accelerator
+    accelerator = Accelerator()
+    # Load the dataframe
+    locations_df = pd.read_feather(locations_file)
+    # Select a subset:
+    if end_index is not None:
+        locations_df = locations_df.iloc[start_index:end_index]
+    else:
+        locations_df = locations_df.iloc[start_index:]
+    # Load the dataset
+    dataset = load_dataset(config, locations_df, inference=True, split="test")
+    dataloader = torch.utils.data.DataLoader(
+        dataset,
+        batch_size=config.inference.batch_size,
+        shuffle=False,
+        num_workers=0,
+        pin_memory=True,
+        drop_last=False,
+    )
+
+    model = load_model(config)
+    # Load the model from the specified epoch
+    _, epoch = get_epoch_metrics(
+        metrics_directory=Path(config.train.base) / "metrics",
+        epoch=epoch,
+        metric=metric,
+    )
+    model, _, _ = load_checkpoint(config.train.base, model, epoch=epoch)
+    # Prepare the model and data with the accelerator
+    model, dataloader = accelerator.prepare(model, dataloader)
+    # Run inference
+    run_inference(
+        model=model,
+        dataloader=dataloader,
+        output=output,
+        config=config,
+    )
+
+
+@app.command()
+def merge(
+    input_filenames: list[str] = typer.Argument(help="List of feather files to merge"),
+    output_filename="merged_inference_results.feather",
+):
+    """
+    Merge multiple feather files into a single DataFrame and save it as a feather file.
+    This is useful for combining results from multiple or distributed inference runs.
+
+    Args:
+        filenames (list of str): List of paths to the feather files to merge.
+    """
+    # Read and concatenate all DataFrames from the provided filenames
+    if input_filenames is None:
+        raise ValueError("Please provide a list of input filenames to merge.")
+    dataframes = [pd.read_feather(filename) for filename in input_filenames]
+    merged_df = pd.concat(dataframes, ignore_index=True)
+
+    # Save the merged DataFrame to a new feather file
+    merged_df.to_feather(output_filename)
+    print(f"Merged results saved to {output_filename}")
 
 
 if __name__ == "__main__":

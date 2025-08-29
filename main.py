@@ -161,7 +161,7 @@ def train(
 
     if not resume:
         # Delete the metrics folder and start fresh
-        metrics_path = Path(config.train.base) / "metrics"
+        metrics_path = Path(config.experiment_dir) / "metrics"
         if metrics_path.exists():
             for file in metrics_path.glob("*.txt"):
                 file.unlink()
@@ -169,7 +169,7 @@ def train(
                 file.unlink()
             logging.info(f"Deleted existing metrics in {metrics_path}")
         # Delete the checkpoints folder and start fresh
-        checkpoints_path = Path(config.train.base) / "checkpoints"
+        checkpoints_path = Path(config.experiment_dir) / "checkpoints"
         if checkpoints_path.exists():
             for file in checkpoints_path.glob("*.pth"):
                 file.unlink()
@@ -177,7 +177,9 @@ def train(
 
     # Load the latest checkpoint and
     # resume training.
-    model, optimizer, start_epoch = load_checkpoint(model, optimizer, config.train.base)
+    model, optimizer, start_epoch = load_checkpoint(
+        model, optimizer, config.experiment_dir
+    )
 
     # Prepare model and optimizer with accelerator
     model, optimizer, dataloader, val_dataloader = accelerator.prepare(
@@ -227,7 +229,7 @@ def report(cfg: str = "config.yaml", epoch: int = None, metric="balanced_accurac
     """
     config = load_config(cfg)
     # Load the metrics
-    metrics_path = Path(config.train.base) / "metrics"
+    metrics_path = Path(config.experiment_dir) / "metrics"
     metrics, epoch = get_epoch_metrics(
         metrics_directory=metrics_path, epoch=epoch, metric=metric
     )
@@ -294,11 +296,11 @@ def inference(
     model = load_model(config)
     # Load the model from the specified epoch
     _, epoch = get_epoch_metrics(
-        metrics_directory=Path(config.train.base) / "metrics",
+        metrics_directory=Path(config.experiment_dir) / "metrics",
         epoch=epoch,
         metric=metric,
     )
-    model, _, _ = load_checkpoint(config.train.base, model, epoch=epoch)
+    model, _, _ = load_checkpoint(config.experiment_dir, model, epoch=epoch)
     # Prepare the model and data with the accelerator
     model, dataloader = accelerator.prepare(model, dataloader)
     # Run inference

@@ -17,7 +17,7 @@ def store_metrics(
     confusion_matrix: np.ndarray,
     config: OmegaConf,
 ):
-    metrics_dir = Path(config.train.base) / "metrics"
+    metrics_dir = Path(config.experiment_dir) / "metrics"
     metrics_dir.mkdir(parents=True, exist_ok=True)
 
     # Save scalar metrics to CSV
@@ -84,7 +84,7 @@ def compute_val_metrics(all_predictions: list, all_targets: list, config: OmegaC
 def save_checkpoint(model, optimizer, epoch, config):
     """Save the model checkpoint after each epoch."""
     # Create checkpoint and metrics directories
-    checkpoint_dir = Path(config.train.base) / "checkpoints"
+    checkpoint_dir = Path(config.experiment_dir) / "checkpoints"
     checkpoint_dir.mkdir(parents=True, exist_ok=True)
 
     # Save model and optimizer checkpoint

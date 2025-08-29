@@ -135,8 +135,10 @@ class ZarrDataset(Dataset):
                 self.class_names = {
                     i: str(label) for i, label in enumerate(unique_labels)
                 }
-            self.weights = class_weights or compute_class_weights(
-                self.labels, len(self.class_names)
+            self.weights = (
+                class_weights
+                if class_weights is not None
+                else compute_class_weights(self.labels, len(self.class_names))
             )
         else:
             self.class_names = None

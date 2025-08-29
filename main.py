@@ -92,7 +92,7 @@ def load_model(cfg: OmegaConf) -> torch.nn.Module:
         layers=[3, 4, 6, 3],  # ResNet50 layer configuration
         block_inplanes=resnet.get_inplanes(),
         spatial_dims=len(cfg.data.voxel_size),
-        n_input_channels=cfg.data.channels,
+        n_input_channels=cfg.get("data.channels", 1),
         num_classes=len(cfg.gt.neurotransmitters),
     )
     return model

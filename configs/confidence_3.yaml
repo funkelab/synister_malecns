@@ -65,6 +65,7 @@ train:
   snapshot_every: 10000
   learning_rate: 0.0001
   num_cache_workers: 12
+  samples_per_epoch: 50000
 
 # Validation/Inference configuration
 validate:

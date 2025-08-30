@@ -141,6 +141,7 @@ def train(
         class_weights=config.train.get("class_weights", True),
         sample_weights_column=config.train.get("sample_weights_column", None),
     )
+    samples_per_epoch = config.train.get("samples_per_epoch", len(dataset))
     val_dataset = load_dataset(config, split="online_val")
     # Dataloaders
     dataloader = torch.utils.data.DataLoader(
@@ -148,7 +149,8 @@ def train(
         batch_size=config.train.batch_size,
         sampler=WeightedRandomSampler(
             dataset.sample_weights if dataset.sample_weights is not None else None,
-            num_samples=len(dataset),
+            num_samples=samples_per_epoch,
+            replacement=True,
         ),
         pin_memory=True,
     )

@@ -27,5 +27,5 @@ default = { solve-group = "default" }
 
 [tool.pixi.tasks]
 "split" = "python main.py split"
-"train" = "python main.py train"
+"train" = "accelerate launch main.py train"
 "report" = "python main.py report"

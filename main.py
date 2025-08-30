@@ -153,12 +153,14 @@ def train(
             replacement=True,
         ),
         pin_memory=True,
+        num_workers=config.train.get("num_workers", 12),
     )
     val_dataloader = torch.utils.data.DataLoader(
         val_dataset,
         batch_size=config.validate.batch_size,
         shuffle=False,
         pin_memory=True,
+        num_workers=config.validate.get("num_workers", 12),
     )
     # Initialize model, optimizer
     model = load_model(config)

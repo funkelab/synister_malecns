@@ -228,8 +228,8 @@ def train(
             # Save sample images from the last batch to zarr file for visualization
             sample_zarr_path = Path(config.experiment_dir) / "samples.zarr"
             sample_zarr = zarr.open(sample_zarr_path, mode="a")
-            sample_zarr[f"images_{epoch + 1}"] = batch[0]
-            sample_zarr[f"labels_{epoch + 1}"] = batch[1]
+            sample_zarr[f"images_{epoch + 1}"] = batch[0].cpu().numpy()
+            sample_zarr[f"labels_{epoch + 1}"] = batch[1].cpu().numpy()
 
 
 @app.command()

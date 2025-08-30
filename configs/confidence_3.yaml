@@ -13,6 +13,7 @@ data:
 gt:
   base: "/groups/flyem/data/scratchspace/flyemflows/cns-full/neurotransmitters/malecns-2025-06-18-19a8b8-bates-2025-08-25-min-evidence-3-tbar-nt-groundtruth.feather"
   train: "/nrs/funke/adjavond/projects/malecns/ground_truth/train_2025-06-18-19a8b8-bates-2025-08-25-min-evidence-3-tbar-nt-groundtruth.feather"
+  online_val: "/nrs/funke/adjavond/projects/malecns/ground_truth/online_val_2025-06-18-19a8b8-bates-2025-08-25-min-evidence-3-tbar-nt-groundtruth.feather"
   val: "/nrs/funke/adjavond/projects/malecns/ground_truth/val_2025-06-18-19a8b8-bates-2025-08-25-min-evidence-3-tbar-nt-groundtruth.feather"
   val_size: 0.05
   num_transmitters: 7

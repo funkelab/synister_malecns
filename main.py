@@ -102,7 +102,7 @@ def load_model(cfg: OmegaConf) -> torch.nn.Module:
 def split(cfg: str = "config.yaml"):
     cfg = load_config(cfg)
     # Split the data
-    train_gt, val_gt = split_data(
+    train_gt, online_val_gt, val_gt = split_data(
         base=cfg.gt.base,
         val_size=cfg.gt.val_size,
         random_state=cfg.seed,
@@ -113,10 +113,13 @@ def split(cfg: str = "config.yaml"):
     # Save the split data
     train_path = Path(cfg.gt.train)
     val_path = Path(cfg.gt.val)
+    online_val_path = Path(cfg.gt.online_val)
     train_path.parent.mkdir(parents=True, exist_ok=True)
     val_path.parent.mkdir(parents=True, exist_ok=True)
+    online_val_path.parent.mkdir(parents=True, exist_ok=True)
     train_gt.to_feather(train_path)
     val_gt.to_feather(val_path)
+    online_val_gt.to_feather(online_val_path)
 
 
 @app.command()

@@ -205,7 +205,7 @@ def train(
         epochs = config.train.epochs
 
     for epoch in range(start_epoch, epochs):
-        epoch_loss = train_one_epoch(
+        epoch_loss, batch = train_one_epoch(
             epoch, model, dataloader, optimizer, loss_fn, accelerator
         )
         epoch_val_loss, predictions, targets = validate_one_epoch(
@@ -225,6 +225,11 @@ def train(
                 config=config,
             )
             save_checkpoint(model, optimizer, epoch, config)
+            # Save sample images from the last batch to zarr file for visualization
+            sample_zarr_path = Path(config.experiment_dir) / "samples.zarr"
+            sample_zarr = zarr.open(sample_zarr_path, mode="a")
+            sample_zarr[f"images_{epoch + 1}"] = batch[0]
+            sample_zarr[f"labels_{epoch + 1}"] = batch[1]
 
 
 @app.command()

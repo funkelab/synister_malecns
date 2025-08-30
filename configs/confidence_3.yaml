@@ -32,30 +32,6 @@ gt:
     - octopamine
     - serotonin
 
-# Model configuration
-model:
-  # Options: "vgg", "efficient_net"
-  type: "vgg"
-
-  # VGG model configuration
-  vgg:
-    input_size: [80, 80, 80]
-    fmaps: 24
-    downsample_factors:
-      - [2, 2, 2]
-      - [2, 2, 2]
-      - [2, 2, 2]
-      - [2, 2, 2]
-    output_classes: 7  # ${gt.num_transmitters}
-
-  # EfficientNet model configuration
-  efficient_net:
-    name: "efficientnet-b0"
-    pretrained: false
-    spatial_dims: 3
-    in_channels: 1
-    output_classes: 7  # ${gt.num_transmitters}
-
 # Training configuration
 train:
   batch_size: 32
@@ -66,13 +42,3 @@ train:
 # Validation/Inference configuration
 validate:
   batch_size: 128
-  checkpoint_number: 160000
-  input_shape: [80, 80, 80]
-  num_workers: 12
-  num_output_splits: 10
-
-# Full inference configuration (for brain-wide inference)
-infer:
-  full:
-    gt_val: "/groups/flyem/data/scratchspace/flyemflows/cns-full/neurotransmitters/syn_v5.2_tbars.feather"
-    nt_name: null

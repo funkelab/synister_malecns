@@ -144,4 +144,5 @@ def train_one_epoch(epoch, model, dataloader, optimizer, loss_fn, accelerator):
         # Backward pass with accelerator
         accelerator.backward(loss)
         optimizer.step()
-    return epoch_loss / len(dataloader)
+    # Return an example batch as well
+    return epoch_loss / len(dataloader), batch

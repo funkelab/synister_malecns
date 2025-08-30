@@ -37,7 +37,7 @@ train:
   batch_size: 32
   learning_rate: 0.0001
   num_cache_workers: 12
-  samples_per_epoch: 10000
+  samples_per_epoch: 32000
 
 # Validation/Inference configuration
 validate:

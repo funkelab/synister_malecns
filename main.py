@@ -166,7 +166,7 @@ def train(
     model = load_model(config)
     optimizer = torch.optim.Adam(model.parameters(), lr=config.train.learning_rate)
 
-    if not resume:
+    if not resume and accelerator.is_main_process:
         # Delete the metrics folder and start fresh
         metrics_path = Path(config.experiment_dir) / "metrics"
         if metrics_path.exists():

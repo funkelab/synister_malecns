@@ -66,9 +66,20 @@ def split_data(
     # Split the ground truth data into training and validation sets
     train_gt = gt[gt[body_id].isin(train_body[body_id])]
     val_gt = gt[gt[body_id].isin(val_body[body_id])]
+    # Get an "online" validation set that has the same number of synapses for each neurotransmitter
+    # using as a sampling number the neurotransmitter with the fewest synapses
+    min_count = val_gt[nt_name].value_counts().min()
+    online_val_gt = (
+        val_gt.groupby(nt_name)
+        .apply(lambda x: x.sample(n=min_count, random_state=random_state))
+        .reset_index(drop=True)
+    )
+
     # print some basic information about the split
     logging.info(f"Training set size: {len(train_gt)}")
     logging.info(train_gt[nt_name].value_counts())
     logging.info(f"Validation set size: {len(val_gt)}")
     logging.info(val_gt[nt_name].value_counts())
-    return train_gt, val_gt
+    logging.info(f"Online validation set size: {len(online_val_gt)}")
+    logging.info(online_val_gt[nt_name].value_counts())
+    return train_gt, online_val_gt, val_gt

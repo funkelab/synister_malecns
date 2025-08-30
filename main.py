@@ -141,7 +141,7 @@ def train(
         class_weights=config.train.get("class_weights", True),
         sample_weights_column=config.train.get("sample_weights_column", None),
     )
-    val_dataset = load_dataset(config, split="val")
+    val_dataset = load_dataset(config, split="online_val")
     # Dataloaders
     dataloader = torch.utils.data.DataLoader(
         dataset,

@@ -194,7 +194,7 @@ def train(
     )
 
     # Losses
-    if cfg.train.get("use_class_weights", True):
+    if config.train.get("use_class_weights", True):
         class_weights = dataset.weights.to(accelerator.device)
         loss_fn = torch.nn.CrossEntropyLoss(
             weight=class_weights

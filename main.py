@@ -46,7 +46,7 @@ def load_dataset(
     split: str = "train",
     inference=False,
     class_weights: Union[torch.Tensor, None] = None,
-    sample_weights_column: Optional[str] = None,
+    sample_weights: Optional[str] = None,
     classes: Optional[list] = None,
     metadata_df: Optional[pd.DataFrame] = None,
 ) -> ZarrDataset:
@@ -77,7 +77,7 @@ def load_dataset(
         transform=transform,
         classes=classes,
         class_weights=class_weights,
-        sample_weights_column=sample_weights_column,
+        sample_weights=sample_weights,
     )
 
 
@@ -139,7 +139,7 @@ def train(
         config,
         split="train",
         class_weights=config.train.get("class_weights", True),
-        sample_weights_column=config.train.get("sample_weights_column", None),
+        sample_weights=config.train.get("sample_weights", None),
     )
     samples_per_epoch = config.train.get("samples_per_epoch", len(dataset))
     val_dataset = load_dataset(config, split="online_val")
@@ -194,10 +194,13 @@ def train(
     )
 
     # Losses
-    class_weights = dataset.weights.to(accelerator.device)
-    loss_fn = torch.nn.CrossEntropyLoss(
-        weight=class_weights
-    )  # Use class weights to account for class imbalance
+    if cfg.train.get("use_class_weights", True):
+        class_weights = dataset.weights.to(accelerator.device)
+        loss_fn = torch.nn.CrossEntropyLoss(
+            weight=class_weights
+        )  # Use class weights to account for class imbalance
+    else:
+        loss_fn = torch.nn.CrossEntropyLoss()
     val_loss_fn = torch.nn.CrossEntropyLoss(weight=None)  # No weight for validation
 
     # Training loop

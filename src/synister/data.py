@@ -69,7 +69,7 @@ class ZarrDataset(Dataset):
         shape=(64, 64, 64),
         transform=None,
         classes=None,
-        sample_weights_column=None,
+        sample_weights=None,
         class_weights=None,
     ):
         """
@@ -93,6 +93,10 @@ class ZarrDataset(Dataset):
              Transform to apply to each sample
          classes : list, optional
              Specific classes to use. If None, uses all classes found in data
+        sample_weights: optional str, bool
+            If it is a string, it should be the name of a column in the metadata dataframe
+            containing sample weights for each location. If True, compute sample weights
+            based on class frequencies. If None or False, no sample weights are used -- all samples are sampled equally.
         """
         # Handle zarr array input
         self.zarr_array = zarr_array
@@ -101,15 +105,6 @@ class ZarrDataset(Dataset):
         self.locations = metadata_dataframe[location_columns].values
         self.labels = None
         self.ids = None
-        if sample_weights_column:
-            if sample_weights_column not in metadata_dataframe.columns:
-                raise ValueError(
-                    f"Column '{sample_weights_column}' not found in metadata DataFrame."
-                )
-            self.sample_weights = metadata_dataframe[sample_weights_column].values
-        else:
-            # Sample weights for each location, if provided, else set to ones
-            self.sample_weights = torch.ones(len(self.locations), dtype=torch.float32)
         if id_column is not None:
             try:
                 self.ids = metadata_dataframe[id_column].values
@@ -150,6 +145,27 @@ class ZarrDataset(Dataset):
         else:
             self.class_names = None
             self.weights = None
+
+        # Create sample weights if requested
+        # This affects how the samples are selected during training
+        if isinstance(sample_weights, str):
+            if sample_weights not in metadata_dataframe.columns:
+                raise ValueError(
+                    f"Column '{sample_weights}' not found in metadata DataFrame."
+                )
+            self.sample_weights = metadata_dataframe[sample_weights].values
+        elif sample_weights is True and self.has_labels:
+            # Compute sample weights based on class weights
+            self.sample_weights = torch.tensor(
+                [self.weights[label] for label in self.labels], dtype=torch.float32
+            )
+        elif sample_weights is True and not self.has_labels:
+            raise ValueError(
+                "Cannot compute sample weights based on class frequencies without labels."
+            )
+        else:
+            # Sample weights for each location, if provided, else set to ones
+            self.sample_weights = torch.ones(len(self.locations), dtype=torch.float32)
 
         assert len(self.locations) == len(self.ids)
         if self.has_labels:

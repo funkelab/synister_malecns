@@ -211,9 +211,15 @@ def train(
     if epochs is None:
         epochs = config.train.epochs
 
+    # Save the config to the logging directory
+    if accelerator.is_main_process:
+        experiment_dir = Path(config.experiment_dir)
+        experiment_dir.mkdir(parents=True, exist_ok=True)
+        OmegaConf.save(config, experiment_dir / "config.yaml")
+
     # initialize trackers
     if accelerator.is_main_process:
-        accelerator.init_trackers("malecns", config=OmegaConf.to_container(config))
+        accelerator.init_trackers("malecns")
         # Log one batch of the training data as an example (for visualization in TensorBoard)
         example_batch = next(iter(dataloader))
         accelerator.log(

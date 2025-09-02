@@ -134,7 +134,10 @@ def train(
     config = load_config(cfg)
     # Initialize accelerator
     set_seed(config.seed)
-    accelerator = Accelerator()
+    # Logging directory
+    logging_dir = Path(config.experiment_dir) / "logs"
+    logging_dir.mkdir(parents=True, exist_ok=True)
+    accelerator = Accelerator(log_with="tensorboard", logging_dir=logging_dir)
     dataset = load_dataset(
         config,
         split="train",
@@ -161,6 +164,7 @@ def train(
         shuffle=False,
         pin_memory=True,
         num_workers=config.validate.get("num_workers", 12),
+        drop_last=False,
     )
     # Initialize model, optimizer
     model = load_model(config)
@@ -207,6 +211,18 @@ def train(
     if epochs is None:
         epochs = config.train.epochs
 
+    # initialize trackers
+    if accelerator.is_main_process:
+        accelerator.init_trackers("malecns", config=config.to_dict())
+        # Log one batch of the training data as an example (for visualization in TensorBoard)
+        example_batch = next(iter(dataloader))
+        accelerator.log(
+            {
+                "train/images": example_batch[0],
+                "train/labels": example_batch[1],
+            },
+            step=0,
+        )
     for epoch in range(start_epoch, epochs):
         epoch_loss, batch = train_one_epoch(
             epoch, model, dataloader, optimizer, loss_fn, accelerator
@@ -227,6 +243,17 @@ def train(
                 confusion_matrix=confusion_matrix,
                 config=config,
             )
+            # Log the results to tensorboard?
+            accelerator.log(
+                {
+                    "train/loss": epoch_loss,
+                    "val/loss": epoch_val_loss,
+                    "val/accuracy": accuracy,
+                    "val/balanced_accuracy": balanced_accuracy,
+                },
+                step=epoch,
+            )
+            # Save the model checkpoint
             save_checkpoint(model, optimizer, epoch, config)
             # Save sample images from the last batch to zarr file for visualization
             sample_zarr_path = Path(config.experiment_dir) / "samples.zarr"

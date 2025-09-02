@@ -10,6 +10,8 @@ from monai.transforms import (
     RandScaleIntensityFixedMean,
     RandShiftIntensity,
     RandAffine,
+    RandGaussianNoise,
+    RandGaussianSmooth,
 )
 
 
@@ -28,6 +30,10 @@ def train_transform():
             ),
             RandScaleIntensityFixedMean(prob=0.5, factors=0.2),
             RandShiftIntensity(prob=0.5, offsets=0.2),
+            RandGaussianNoise(prob=0.5, mean=0.0, std=0.1),
+            RandGaussianSmooth(
+                prob=0.5, sigma_x=(0.1, 0.5), sigma_y=(0.1, 0.5), sigma_z=(0.1, 0.5)
+            ),
         ]
     )
     return transform

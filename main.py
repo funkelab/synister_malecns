@@ -213,7 +213,7 @@ def train(
 
     # initialize trackers
     if accelerator.is_main_process:
-        accelerator.init_trackers("malecns", config=config.to_dict())
+        accelerator.init_trackers("malecns", config=OmegaConf.to_container(config))
         # Log one batch of the training data as an example (for visualization in TensorBoard)
         example_batch = next(iter(dataloader))
         accelerator.log(

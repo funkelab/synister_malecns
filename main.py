@@ -137,7 +137,7 @@ def train(
     # Logging directory
     logging_dir = Path(config.experiment_dir) / "logs"
     logging_dir.mkdir(parents=True, exist_ok=True)
-    accelerator = Accelerator(log_with="tensorboard", logging_dir=logging_dir)
+    accelerator = Accelerator(log_with="tensorboard", project_dir=logging_dir)
     dataset = load_dataset(
         config,
         split="train",

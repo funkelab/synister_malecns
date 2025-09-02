@@ -1,6 +1,6 @@
 # Male CNS Configuration
 # Single configuration file for neurotransmitter prediction
-experiment_dir: "/nrs/funke/adjavond/projects/malecns/2025-08-28/min_confidence_3/"
+experiment_dir: "/nrs/funke/adjavond/projects/malecns/2025-09-02/min_confidence_3/"
 seed: 12345
 
 # Data configuration

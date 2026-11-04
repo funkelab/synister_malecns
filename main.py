@@ -109,6 +109,7 @@ def split(cfg: str = "config.yaml"):
         body_id=cfg.gt.body_id,
         nt_name=cfg.gt.nt_name,
         neurotransmitters=cfg.gt.neurotransmitters,
+        online_val_min_per_nt=cfg.gt.get("online_val_min_per_nt", None),
     )
     # Save the split data
     train_path = Path(cfg.gt.train)

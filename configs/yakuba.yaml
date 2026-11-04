@@ -1,0 +1,51 @@
+# Yakuba Configuration
+# Single configuration file for neurotransmitter prediction
+experiment_dir: "/nrs/flyem/huangg/yakuba/synister/exp/min_confidence_3/"
+seed: 12345
+
+# Data configuration
+data:
+  container: "/nrs/flyem/yakuba/yakuba-grayscale-dvid-coords.n5"
+  dataset: "s0"
+  voxel_size: [8, 8, 8]
+
+# Ground truth data configuration
+gt:
+  base: "/groups/flyem/home/huangg/proj/synister_malecns/yakuba-tbars-neurotransmitter-groundtruth-2026-07-22.feather"
+  train: "/nrs/flyem/huangg/yakuba/synister/ground_truth/train_gt.feather"
+  online_val: "/nrs/flyem/huangg/yakuba/synister/ground_truth/online_val_gt.feather"
+  val: "/nrs/flyem/huangg/yakuba/synister/ground_truth/val_gt.feather"
+  val_size: 0.5
+  # Optional: minimum synapses per NT in the online validation set (default: size of the rarest NT)
+  online_val_min_per_nt: 1000
+  num_transmitters: 7
+  body_id: "body"
+  nt_name: "nt_name"
+  point_id: "point_id"
+  x_col: "x"
+  y_col: "y"
+  z_col: "z"
+  neurotransmitters:
+    - acetylcholine
+    - dopamine
+    - gaba
+    - glutamate
+    - histamine
+    - octopamine
+    - serotonin
+
+# Training configuration
+train:
+  epochs: 100  # no default in main.py; can be overridden with --epochs
+  batch_size: 32
+  learning_rate: 0.0001
+  num_cache_workers: 12
+  samples_per_epoch: 4000  # 32000
+  use_class_weights: false
+
+# Validation/Inference configuration
+validate:
+  batch_size: 128
+
+inference:
+  batch_size: 128

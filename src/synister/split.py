@@ -12,6 +12,7 @@ def split_data(
     body_id: str = "body_id",
     nt_name: str = "neurotransmitter",
     neurotransmitters: list = None,
+    online_val_min_per_nt: int = None,
 ):
     """
     Split the ground truth data into training and validation sets, stratified by neurotransmitter type.
@@ -28,6 +29,11 @@ def split_data(
         Name of the column containing the body IDs.
     nt_name: str
         Name of the column containing the neurotransmitter names.
+    online_val_min_per_nt: int
+        Minimum number of synapses per neurotransmitter in the online validation set.
+        If the rarest neurotransmitter has fewer synapses than this, the other
+        neurotransmitters still get up to this many (or all they have, if fewer).
+        If None, every neurotransmitter gets as many as the rarest one.
     """
     gt = pd.read_feather(base)
     # Only keep the relevant neurotransmitters if specified
@@ -67,11 +73,14 @@ def split_data(
     train_gt = gt[gt[body_id].isin(train_body[body_id])]
     val_gt = gt[gt[body_id].isin(val_body[body_id])]
     # Get an "online" validation set that has the same number of synapses for each neurotransmitter
-    # using as a sampling number the neurotransmitter with the fewest synapses
+    # using as a sampling number the neurotransmitter with the fewest synapses,
+    # but no fewer than `online_val_min_per_nt` (capped at what each neurotransmitter has)
     min_count = val_gt[nt_name].value_counts().min()
+    if online_val_min_per_nt is not None:
+        min_count = max(min_count, online_val_min_per_nt)
     online_val_gt = (
         val_gt.groupby(nt_name)
-        .apply(lambda x: x.sample(n=min_count, random_state=random_state))
+        .apply(lambda x: x.sample(n=min(min_count, len(x)), random_state=random_state))
         .reset_index(drop=True)
     )
 

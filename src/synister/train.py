@@ -125,6 +125,28 @@ def load_checkpoint(model, optimizer, base_directory):
     return model, optimizer, epoch
 
 
+def get_checkpoint_path(base_directory, epoch):
+    """Path of the checkpoint of a given (1-based) epoch."""
+    return Path(base_directory) / "checkpoints" / f"model_epoch_{epoch}.pth"
+
+
+def load_model_weights(model, checkpoint_path):
+    """
+    Load only the model weights from a checkpoint file.
+    """
+    checkpoint_path = Path(checkpoint_path)
+    if not checkpoint_path.exists():
+        raise FileNotFoundError(f"Checkpoint {checkpoint_path} does not exist.")
+    checkpoint = torch.load(checkpoint_path, map_location="cpu")
+    # Strip the "module." prefix added when training with multiple processes
+    state_dict = {
+        k.removeprefix("module."): v for k, v in checkpoint["model_state_dict"].items()
+    }
+    model.load_state_dict(state_dict)
+    logging.info(f"Loaded model weights from {checkpoint_path}")
+    return model
+
+
 def train_one_epoch(epoch, model, dataloader, optimizer, loss_fn, accelerator):
     # Training phase
     model.train()

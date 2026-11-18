@@ -98,7 +98,9 @@ class ZarrDataset(Dataset):
          transform : callable, optional
              Transform to apply to each sample
          classes : list, optional
-             Specific classes to use. If None, uses all classes found in data
+             Full list of classes, in label-index order. Labels are mapped to their
+             position in this list, even if some classes are absent from the data.
+             If None, uses all classes found in data
         sample_weights: optional str, bool
             If it is a string, it should be the name of a column in the metadata dataframe
             containing sample weights for each location. If True, compute sample weights
@@ -120,13 +122,20 @@ class ZarrDataset(Dataset):
                 )
         if label_column is not None:
             try:
-                self.labels = (
-                    metadata_dataframe[label_column].astype("category").cat.codes.values
-                )
+                label_values = metadata_dataframe[label_column]
             except KeyError:
                 raise KeyError(
                     f"Label column '{label_column}' not found in metadata DataFrame."
                 )
+            if classes is not None:
+                # Map labels against the full class list, so indices stay fixed
+                # even when some classes are missing from this data
+                self.labels = pd.Categorical(label_values, categories=classes).codes
+                unknown = set(label_values[self.labels == -1])
+                if unknown:
+                    raise ValueError(f"Labels {unknown} not found in classes {classes}.")
+            else:
+                self.labels = label_values.astype("category").cat.codes.values
 
         self.has_labels = self.labels is not None
 

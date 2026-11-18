@@ -8,6 +8,8 @@ from synister.train import (
     validate_one_epoch,
     save_checkpoint,
     load_checkpoint,
+    load_model_weights,
+    get_checkpoint_path,
     store_metrics,
     compute_val_metrics,
 )
@@ -41,6 +43,16 @@ def load_config(cfg: str) -> OmegaConf:
     return config
 
 
+def get_classes(cfg: OmegaConf) -> list:
+    """
+    The neurotransmitter classes, in model output order (alphabetical).
+
+    Uses the full `gt.neurotransmitters` list, so that label indices stay the same
+    across datasets even if some neurotransmitters are missing from the ground truth.
+    """
+    return sorted(cfg.gt.neurotransmitters)
+
+
 def load_dataset(
     cfg: OmegaConf,
     split: str = "train",
@@ -57,6 +69,8 @@ def load_dataset(
     """
     if metadata_df is None:
         metadata_df = pd.read_feather(cfg.gt[split])
+    if classes is None:
+        classes = get_classes(cfg)
     transform = train_transform() if split == "train" else test_transform()
     # No class weights for inference
     if inference:
@@ -69,7 +83,8 @@ def load_dataset(
     return ZarrDataset(
         zarr_array=zarr_array,
         metadata_dataframe=metadata_df,
-        label_column=cfg.gt.nt_name,  # Use the neurotransmitter name column
+        # Use the neurotransmitter name column; inference locations have no labels
+        label_column=None if inference else cfg.gt.nt_name,
         id_column=cfg.gt.point_id,
         shape=(
             cfg.train.input_shape if hasattr(cfg.train, "input_shape") else (80, 80, 80)
@@ -96,6 +111,22 @@ def load_model(cfg: OmegaConf) -> torch.nn.Module:
         num_classes=len(cfg.gt.neurotransmitters),
     )
     return model
+
+
+def resolve_init_checkpoint(init_from: str, metric: str = "balanced_accuracy") -> Path:
+    """
+    Find the checkpoint file to initialize a model from.
+
+    `init_from` is either a checkpoint (.pth) file, or the experiment directory of
+    another run, in which case its best epoch according to `metric` is used.
+    """
+    init_from = Path(init_from)
+    if init_from.is_file():
+        return init_from
+    _, epoch = get_epoch_metrics(
+        metrics_directory=init_from / "metrics", epoch=None, metric=metric
+    )
+    return get_checkpoint_path(init_from, epoch)
 
 
 @app.command()
@@ -128,11 +159,23 @@ def train(
     cfg: str = "config.yaml",
     epochs: Optional[int] = None,
     resume: Annotated[Optional[bool], typer.Option("--resume/--restart")] = True,
+    init_from: Optional[str] = None,
+    init_metric: str = "balanced_accuracy",
 ):
     """
     Train the model based on the configuration.
+
+    Use `--init-from` (or `train.init_from` in the config) to fine-tune from another model:
+    either a checkpoint (.pth) file, or another experiment directory, whose best epoch
+    by `--init-metric` is used. Only the model weights are loaded; the optimizer and epoch
+    count start fresh. If this experiment already has checkpoints, training resumes from
+    them instead (use `--restart` to start over from `--init-from`).
     """
     config = load_config(cfg)
+    if init_from is not None:
+        # Record it in the config, which is saved to the experiment directory
+        config.train.init_from = init_from
+    init_from = config.train.get("init_from", None)
     # Initialize accelerator
     set_seed(config.seed)
     # Logging directory
@@ -192,6 +235,9 @@ def train(
     model, optimizer, start_epoch = load_checkpoint(
         model, optimizer, config.experiment_dir
     )
+    # Otherwise, initialize the model from another run for fine-tuning
+    if start_epoch == 0 and init_from is not None:
+        model = load_model_weights(model, resolve_init_checkpoint(init_from, init_metric))
 
     # Prepare model and optimizer with accelerator
     model, optimizer, dataloader, val_dataloader = accelerator.prepare(
@@ -332,7 +378,7 @@ def inference(
     else:
         locations_df = locations_df.iloc[start_index:]
     # Load the dataset
-    dataset = load_dataset(config, locations_df, inference=True, split="test")
+    dataset = load_dataset(config, split="test", inference=True, metadata_df=locations_df)
     dataloader = torch.utils.data.DataLoader(
         dataset,
         batch_size=config.inference.batch_size,
@@ -349,7 +395,7 @@ def inference(
         epoch=epoch,
         metric=metric,
     )
-    model, _, _ = load_checkpoint(config.experiment_dir, model, epoch=epoch)
+    model = load_model_weights(model, get_checkpoint_path(config.experiment_dir, epoch))
     # Prepare the model and data with the accelerator
     model, dataloader = accelerator.prepare(model, dataloader)
     # Run inference
@@ -358,6 +404,7 @@ def inference(
         dataloader=dataloader,
         output=output,
         config=config,
+        locations_df=locations_df,
     )
 
 

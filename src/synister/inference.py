@@ -30,18 +30,28 @@ def get_epoch_metrics(
     return metrics.loc[epoch].to_dict(), epoch
 
 
-def run_inference(model, dataloader, output, config):
+def run_inference(model, dataloader, output, config, locations_df=None):
     model.eval()
     all_predictions = []
-    all_locations = []
+    all_ids = []
     # Run inference and save the predictions
-    for batch, locations in tqdm(dataloader, total=len(dataloader)):
+    for batch, ids in tqdm(dataloader, total=len(dataloader)):
         with torch.no_grad():
             outputs = model(batch)
             probabilities = torch.nn.functional.softmax(outputs, dim=-1)
         all_predictions.extend(probabilities.cpu().numpy())
-        all_locations.extend(locations.cpu().numpy())
-    results = pd.DataFrame(all_predictions, columns=config.gt.neurotransmitters)
-    results[["x", "y", "z"]] = all_locations
+        all_ids.extend(ids.cpu().numpy())
+    # Model outputs are in alphabetical order of neurotransmitters
+    classes = sorted(config.gt.neurotransmitters)
+    results = pd.DataFrame(all_predictions, columns=classes)
+    results["predicted_neurotransmitter"] = results[classes].idxmax(axis=1)
+    results.insert(0, config.gt.point_id, all_ids)
+    # Add the locations back, matched on the point id
+    if locations_df is not None:
+        results = results.merge(
+            locations_df[[config.gt.point_id, "x", "y", "z"]],
+            on=config.gt.point_id,
+            how="left",
+        )
     # Save to output feather file
     results.to_feather(output)

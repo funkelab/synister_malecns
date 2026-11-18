@@ -5,7 +5,7 @@ seed: 12345
 
 # Data configuration
 data:
-  container: "/nrs/flyem/yakuba/yakuba-grayscale-dvid-coords.n5"
+  container: "/nrs/flyem/huangg/yakuba/yakuba-grayscale-dvid-coords.n5"
   dataset: "s0"
   voxel_size: [8, 8, 8]
 
@@ -17,7 +17,7 @@ gt:
   val: "/nrs/flyem/huangg/yakuba/synister/ground_truth/val_gt.feather"
   val_size: 0.5
   # Optional: minimum synapses per NT in the online validation set (default: size of the rarest NT)
-  online_val_min_per_nt: 1000
+  online_val_min_per_nt: 5000
   num_transmitters: 7
   body_id: "body"
   nt_name: "nt_name"
@@ -42,6 +42,7 @@ train:
   num_cache_workers: 12
   samples_per_epoch: 4000  # 32000
   use_class_weights: false
+  sample_weights: true
 
 # Validation/Inference configuration
 validate:

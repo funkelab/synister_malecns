@@ -85,6 +85,52 @@ pixi run python scripts/03_inference.py --config config.yaml --full_inference
 pixi run python scripts/03_inference.py --config config.yaml --num_partitions 10 --partition_id 1 --output_dir /path/to/output
 ```
 
+## Evaluating on the held-out validation set (`main.py evaluate`)
+During training, metrics are only computed on the online validation set (`gt.online_val`).
+To compute accuracy, balanced accuracy, per-class recall/precision and the confusion matrix
+on the full held-out validation set (`gt.val`), using the best epoch on the online validation set:
+
+```bash
+pixi run python main.py evaluate --cfg configs/yakuba.yaml
+```
+
+Results and predictions are saved to `<experiment_dir>/eval`. Use `--epoch` to pick a specific
+checkpoint, `--split` to evaluate another labelled split of the `gt` section, and `--predictions`
+to compute the metrics from an existing predictions file (e.g. from distributed `inference` runs
+combined with `merge`) instead of running the model.
+
+Metrics are reported at two levels:
+- per synapse;
+- per neuron (body), where the predictions of a neuron's synapses are aggregated by majority vote
+  (ties broken by mean probability), and alternatively by the mean of their probabilities.
+
+Use `--min-synapses` to only score neurons with at least that many synapses in the split.
+The per-neuron table (`*_neuron_predictions.csv`: true and predicted neurotransmitter, synapse count,
+vote fraction, mean probabilities) always contains all neurons, so it can be thresholded afterwards.
+
+## Distributed inference over all locations (`main.py submit-inference`)
+To run inference over all locations of a feather file (e.g. all t-bars) on the LSF cluster:
+
+```bash
+pixi run python main.py submit-inference all_tbars.feather --cfg configs/yakuba.yaml --num-jobs 100 --output-dir /path/to/output
+```
+
+This submits an array job of `--num-jobs` GPU tasks, each running `main.py inference` on one equal part of
+the locations, and a job that merges the results into `<output-dir>/predictions.feather` once all tasks succeeded.
+Logs are written to `<output-dir>/logs`.
+
+- All tasks use the same checkpoint, selected when submitting (best epoch on the online validation set, or `--epoch`).
+- Parts whose predictions already exist are skipped: run the same command again to redo only the tasks that failed.
+- `--queue`, `--project`, `--cores`, `--gpus` and `--max-concurrent` set the cluster resources;
+  `--dry-run` prints the `bsub` commands without submitting.
+
+The merged predictions can then be scored against the labelled splits, without running the model again:
+
+```bash
+pixi run python main.py evaluate --cfg configs/yakuba.yaml --split train --predictions /path/to/output/predictions.feather
+pixi run python main.py evaluate --cfg configs/yakuba.yaml --split val --predictions /path/to/output/predictions.feather
+```
+
 ## References
 [VNC](https://elifesciences.org/reviewed-preprints/97769#s2)
 [Optic Lobe](https://pmc.ncbi.nlm.nih.gov/articles/PMC11042306/pdf/nihpp-2024.04.16.589741v2.pdf)

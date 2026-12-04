@@ -13,6 +13,14 @@ from synister.train import (
     store_metrics,
     compute_val_metrics,
 )
+from synister.cluster import (
+    partition_bounds,
+    partition_output,
+    partition_glob,
+    array_job_command,
+    dependent_job_command,
+    submit,
+)
 from synister.inference import (
     run_inference,
     get_epoch_metrics,
@@ -23,6 +31,7 @@ import numpy as np
 from omegaconf import OmegaConf
 import pandas as pd
 from pathlib import Path
+import shlex
 import torch
 from torch.utils.data import WeightedRandomSampler
 from typing import Union
@@ -111,6 +120,16 @@ def load_model(cfg: OmegaConf) -> torch.nn.Module:
         num_classes=len(cfg.gt.neurotransmitters),
     )
     return model
+
+
+def log_out_of_bounds(dataset: ZarrDataset):
+    """Log how many locations are too close to the border of the volume for a full crop."""
+    num_out_of_bounds = dataset.num_out_of_bounds()
+    if num_out_of_bounds > 0:
+        logging.warning(
+            f"{num_out_of_bounds} of {len(dataset)} locations are close to the border "
+            "of the volume; their crops are padded by reflection."
+        )
 
 
 def resolve_init_checkpoint(init_from: str, metric: str = "balanced_accuracy") -> Path:
@@ -348,12 +367,22 @@ def inference(
     start_index: int = 0,
     end_index: Optional[int] = None,
     metric: str = "balanced_accuracy",
+    num_partitions: int = 1,
+    partition_id: int = 1,
+    output_dir: Optional[str] = None,
+    skip_existing: bool = False,
+    num_workers: Optional[int] = None,
 ):
     """
     Run inference on the model using the configuration.
 
     Can be used in parallel by multiple processes by setting the `start_index` and `end_index` parameters.
     In that case, make sure to also set the `output` file to a unique name for each process, otherwise they will overwrite each other.
+
+    Alternatively, set `num_partitions` and `partition_id` to process one of
+    `num_partitions` equal parts of the locations, and `output_dir` to save it to a file
+    named after the partition in that directory. This is what `submit-inference` uses
+    to distribute inference over a cluster.
 
     Arguments:
         locations_file: Path to the file containing locations for inference.
@@ -365,25 +394,53 @@ def inference(
             It will also include a 'predicted_neurotransmitter' column.
         start_index: Optional; start index for the locations to process.
         end_index: Optional; end index for the locations to process. If not provided, will process all locations.
+        num_partitions: Optional; number of parts to divide the locations into.
+        partition_id: Optional; which part to process, from 1 to `num_partitions`.
+        output_dir: Optional; directory to save the predictions of the partition to,
+            instead of to `output`.
+        skip_existing: Do nothing if the output file already exists.
+        num_workers: Optional; number of data loading workers.
+            Defaults to `inference.num_workers` in the configuration, or 12.
     """
     config = load_config(cfg)
     set_seed(config.seed)
+    if output_dir is not None:
+        Path(output_dir).mkdir(parents=True, exist_ok=True)
+        output = partition_output(output_dir, num_partitions, partition_id)
+    if skip_existing and Path(output).exists():
+        logging.info(f"{output} already exists; skipping.")
+        return
     # Set up the accelerator
     accelerator = Accelerator()
     # Load the dataframe
     locations_df = pd.read_feather(locations_file)
     # Select a subset:
+    if num_partitions > 1:
+        if start_index != 0 or end_index is not None:
+            raise ValueError("Use either partitions or start and end indices, not both.")
+        start_index, end_index = partition_bounds(
+            len(locations_df), num_partitions, partition_id
+        )
+        logging.info(
+            f"Partition {partition_id} of {num_partitions}: "
+            f"locations {start_index} to {end_index}"
+        )
     if end_index is not None:
         locations_df = locations_df.iloc[start_index:end_index]
     else:
         locations_df = locations_df.iloc[start_index:]
     # Load the dataset
     dataset = load_dataset(config, split="test", inference=True, metadata_df=locations_df)
+    log_out_of_bounds(dataset)
     dataloader = torch.utils.data.DataLoader(
         dataset,
         batch_size=config.inference.batch_size,
         shuffle=False,
-        num_workers=0,
+        num_workers=(
+            num_workers
+            if num_workers is not None
+            else config.inference.get("num_workers", 12)
+        ),
         pin_memory=True,
         drop_last=False,
     )
@@ -398,20 +455,400 @@ def inference(
     model = load_model_weights(model, get_checkpoint_path(config.experiment_dir, epoch))
     # Prepare the model and data with the accelerator
     model, dataloader = accelerator.prepare(model, dataloader)
-    # Run inference
+    # Run inference; only complete files get the name of the output
+    temporary_output = Path(f"{output}.tmp")
     run_inference(
         model=model,
         dataloader=dataloader,
-        output=output,
+        output=temporary_output,
         config=config,
         locations_df=locations_df,
     )
+    temporary_output.replace(output)
+    logging.info(f"Predictions saved to {output}")
+
+
+@app.command()
+def submit_inference(
+    locations_file: str,
+    num_jobs: int = typer.Option(..., help="Number of cluster jobs to divide the locations over"),
+    output_dir: str = typer.Option(..., help="Directory for the predictions and logs"),
+    cfg: str = "config.yaml",
+    epoch: int = None,
+    metric: str = "balanced_accuracy",
+    merge_results: Annotated[bool, typer.Option("--merge/--no-merge")] = True,
+    queue: str = "gpu_rtx6000",
+    project: Optional[str] = "flyem",
+    cores: int = 6,
+    gpus: int = 1,
+    max_concurrent: Optional[int] = None,
+    merge_cores: int = 4,
+    merge_queue: Optional[str] = None,
+    job_name: str = "nt_inference",
+    dry_run: bool = False,
+):
+    """
+    Run inference over all locations of a file, distributed over an LSF cluster.
+
+    Submits an array job of `num_jobs` tasks, each running `inference` on one of
+    `num_jobs` equal parts of the locations, followed by a job that merges their
+    predictions into <output_dir>/predictions.feather once all of them succeeded.
+
+    All tasks use the same epoch, which is selected when submitting: the best one
+    according to the online validation `metric`, unless `epoch` is given.
+
+    Partitions whose predictions already exist in `output_dir` are skipped, so this
+    can be run again with the same arguments to redo only the tasks that failed.
+
+    Arguments:
+        locations_file: Path to the file containing locations for inference.
+            This should be a feather file with at least 'x', 'y', 'z' columns.
+        num_jobs: Number of cluster jobs to divide the locations over.
+        output_dir: Directory for the predictions; logs go to <output_dir>/logs.
+        cfg: Path to the configuration file.
+        epoch: Optional; if provided, will use the model from this epoch.
+        metric: Online validation metric used to select the best epoch.
+        merge_results: Whether to also submit the job that merges the predictions.
+        queue: Cluster queue for the inference tasks.
+        project: Optional; cluster project to bill.
+        cores: Number of cores per inference task, also used as the number of
+            data loading workers.
+        gpus: Number of GPUs per inference task.
+        max_concurrent: Optional; maximum number of tasks running at the same time.
+        merge_cores: Number of cores (which sets the memory) of the merge job.
+        merge_queue: Optional; cluster queue for the merge job (default queue if not set).
+        job_name: Name of the cluster jobs.
+        dry_run: Only print the `bsub` commands, without submitting anything.
+    """
+    config = load_config(cfg)
+    repository = Path(__file__).resolve().parent
+    locations_file = Path(locations_file).resolve()
+    cfg = Path(cfg).resolve()
+    output_dir = Path(output_dir).resolve()
+    log_dir = output_dir / "logs"
+    if not locations_file.exists():
+        raise FileNotFoundError(f"Locations file {locations_file} does not exist.")
+    if num_jobs < 1:
+        raise ValueError("The number of jobs has to be at least 1.")
+
+    # Select the epoch now, so that all tasks use the same model
+    _, epoch = get_epoch_metrics(
+        metrics_directory=Path(config.experiment_dir) / "metrics",
+        epoch=epoch,
+        metric=metric,
+    )
+    checkpoint = get_checkpoint_path(config.experiment_dir, epoch)
+    if not checkpoint.exists():
+        raise FileNotFoundError(f"Checkpoint {checkpoint} does not exist.")
+    print(f"Using the model of epoch {epoch}: {checkpoint}")
+
+    if not dry_run:
+        log_dir.mkdir(parents=True, exist_ok=True)
+
+    run = f"cd {shlex.quote(str(repository))} && pixi run python main.py"
+    # $LSB_JOBINDEX is the (1-based) index of the task in the array job
+    inference_command = (
+        f"{run} inference {shlex.quote(str(locations_file))}"
+        f" --cfg {shlex.quote(str(cfg))} --epoch {int(epoch)}"
+        f" --num-partitions {num_jobs} --partition-id $LSB_JOBINDEX"
+        f" --output-dir {shlex.quote(str(output_dir))}"
+        f" --skip-existing --num-workers {cores}"
+    )
+    job_id = submit(
+        array_job_command(
+            inference_command,
+            job_name=job_name,
+            num_jobs=num_jobs,
+            log_dir=log_dir,
+            queue=queue,
+            cores=cores,
+            gpus=gpus,
+            project=project,
+            max_concurrent=max_concurrent,
+        ),
+        dry_run=dry_run,
+        placeholder="<id of the array job>",
+    )
+    if merge_results:
+        merged = output_dir / "predictions.feather"
+        # The pattern is expanded on the cluster node, in the order of the partitions
+        merge_command = (
+            f"{run} merge {partition_glob(output_dir, num_jobs)}"
+            f" --output-filename {shlex.quote(str(merged))}"
+            f" --expected-num-files {num_jobs}"
+        )
+        submit(
+            dependent_job_command(
+                merge_command,
+                job_name=f"{job_name}_merge",
+                depends_on=job_id,
+                log_dir=log_dir,
+                cores=merge_cores,
+                queue=merge_queue,
+                project=project,
+            ),
+            dry_run=dry_run,
+        )
+        print(f"Merged predictions will be saved to {merged}")
+
+
+def classification_metrics(true_names, predicted_names, classes: list, config):
+    """
+    Overall metrics, per-class metrics and confusion matrix for predicted class names.
+    """
+    targets = pd.Categorical(true_names, categories=classes).codes
+    predicted = pd.Categorical(predicted_names, categories=classes).codes
+    accuracy, balanced_accuracy, confusion_matrix = compute_val_metrics(
+        predicted, targets, config
+    )
+    # Rows of the confusion matrix are the true classes
+    support = confusion_matrix.sum(axis=1)
+    num_predicted = confusion_matrix.sum(axis=0)
+    correct = np.diag(confusion_matrix)
+    per_class = pd.DataFrame(
+        {
+            "support": support,
+            # NaN for classes that are absent from the data / never predicted
+            "recall": correct / np.where(support > 0, support, np.nan),
+            "precision": correct / np.where(num_predicted > 0, num_predicted, np.nan),
+        },
+        index=pd.Index(classes, name="neurotransmitter"),
+    )
+    confusion_df = pd.DataFrame(confusion_matrix, index=classes, columns=classes)
+    confusion_df.index.name = "true \\ predicted"
+    scalars = {
+        "num_samples": len(targets),
+        "accuracy": accuracy,
+        "balanced_accuracy": balanced_accuracy,
+    }
+    return scalars, per_class, confusion_df
+
+
+def aggregate_by_neuron(
+    results: pd.DataFrame, body_id: str, nt_name: str, classes: list
+) -> pd.DataFrame:
+    """
+    Aggregate synapse predictions into one prediction per neuron (body).
+
+    `results` has one row per synapse, with the body id, the ground truth label,
+    `predicted_neurotransmitter` and one probability column per class.
+
+    Two predictions are made per neuron:
+        - `predicted_majority_vote`: the class predicted for most of its synapses
+          (`vote_fraction` is the fraction of synapses with that class). Ties are
+          broken by the mean probability.
+        - `predicted_mean_probability`: the class with the highest probability,
+          averaged over its synapses.
+
+    The ground truth label is NaN for neurons with more than one label.
+    """
+    grouped = results.groupby(body_id)
+    mean_probabilities = grouped[classes].mean()
+    votes = (
+        pd.crosstab(results[body_id], results["predicted_neurotransmitter"])
+        .reindex(index=mean_probabilities.index, columns=classes, fill_value=0)
+    )
+    num_synapses = votes.sum(axis=1)
+    # Mean probabilities are at most 1, so they only matter for tied vote counts
+    majority_vote = (votes + 0.5 * mean_probabilities).idxmax(axis=1)
+    labels = grouped[nt_name].first().where(grouped[nt_name].nunique() == 1)
+    if labels.isna().any():
+        logging.warning(
+            f"{labels.isna().sum()} neurons have more than one ground truth label; "
+            "they are excluded from the neuron-level metrics."
+        )
+    neurons = pd.DataFrame(
+        {
+            nt_name: labels,
+            "num_synapses": num_synapses,
+            "predicted_majority_vote": majority_vote,
+            "vote_fraction": votes.max(axis=1) / num_synapses,
+            "predicted_mean_probability": mean_probabilities.idxmax(axis=1),
+        }
+    )
+    neurons = neurons.join(mean_probabilities.add_prefix("mean_probability_"))
+    return neurons.reset_index()
+
+
+@app.command()
+def evaluate(
+    cfg: str = "config.yaml",
+    split: str = "val",
+    epoch: int = None,
+    metric: str = "balanced_accuracy",
+    output_dir: Optional[str] = None,
+    predictions: Optional[str] = None,
+    min_synapses: int = 1,
+):
+    """
+    Compute performance metrics on a held-out, labelled split (by default `gt.val`).
+
+    Metrics are computed per synapse and per neuron (body), where the synapses of a
+    neuron are aggregated by majority vote, and by their mean probability.
+
+    Uses the checkpoint of the best epoch according to the online validation `metric`,
+    unless `epoch` is given. Predictions, metrics and the confusion matrix are saved
+    to `output_dir` (default: <experiment_dir>/eval).
+
+    Arguments:
+        cfg: Path to the configuration file.
+        split: Which ground truth file in the `gt` section of the config to evaluate on.
+        epoch: Optional; if provided, will use the model from this epoch.
+        metric: Online validation metric used to select the best epoch.
+        output_dir: Where to save the results. Defaults to <experiment_dir>/eval.
+        predictions: Optional; an existing predictions file for this split, as written by
+            `inference` (possibly distributed and then combined with `merge`). If given,
+            the model is not run, and metrics are computed from these predictions.
+        min_synapses: Only neurons with at least this many synapses in the split are
+            included in the neuron-level metrics. All neurons are saved to the
+            per-neuron predictions file, so this can also be thresholded afterwards.
+    """
+    config = load_config(cfg)
+    set_seed(config.seed)
+    classes = get_classes(config)
+    point_id, nt_name = config.gt.point_id, config.gt.nt_name
+    gt_df = pd.read_feather(config.gt[split])
+    unknown = set(gt_df[nt_name]) - set(classes)
+    if unknown:
+        raise ValueError(f"Labels {unknown} not found in classes {classes}.")
+
+    # Select the epoch: the best one on the online validation set, unless specified
+    _, epoch = get_epoch_metrics(
+        metrics_directory=Path(config.experiment_dir) / "metrics",
+        epoch=epoch,
+        metric=metric,
+    )
+    output_dir = Path(
+        output_dir if output_dir is not None else Path(config.experiment_dir) / "eval"
+    )
+    output_dir.mkdir(parents=True, exist_ok=True)
+    prefix = f"{split}_epoch_{epoch}"
+
+    if predictions is None:
+        accelerator = Accelerator()
+        dataset = load_dataset(config, split=split, inference=True, metadata_df=gt_df)
+        log_out_of_bounds(dataset)
+        dataloader = torch.utils.data.DataLoader(
+            dataset,
+            batch_size=config.validate.batch_size,
+            shuffle=False,
+            num_workers=config.validate.get("num_workers", 12),
+            pin_memory=True,
+            drop_last=False,
+        )
+        model = load_model(config)
+        model = load_model_weights(
+            model, get_checkpoint_path(config.experiment_dir, epoch)
+        )
+        model, dataloader = accelerator.prepare(model, dataloader)
+        predictions = output_dir / f"{prefix}_predictions.feather"
+        run_inference(
+            model=model,
+            dataloader=dataloader,
+            output=predictions,
+            config=config,
+            locations_df=gt_df,
+        )
+    else:
+        logging.info(
+            f"Using existing predictions from {predictions}; "
+            f"make sure they were generated with the model of epoch {epoch}."
+        )
+
+    # Match the predictions to the ground truth labels on the point id
+    body_id = config.gt.get("body_id", None)
+    has_bodies = body_id is not None and body_id in gt_df.columns
+    gt_columns = [point_id, nt_name] + ([body_id] if has_bodies else [])
+    if gt_df[point_id].duplicated().any():
+        raise ValueError(f"Duplicate '{point_id}' values in the '{split}' ground truth.")
+    pred_df = pd.read_feather(predictions)
+    # Use the same dtype for the ids on both sides: merging e.g. int64 with uint64 ids
+    # goes through float64 in pandas, where large ids collide and rows get duplicated.
+    pred_df[point_id] = pred_df[point_id].astype(gt_df[point_id].dtype)
+    pred_df = pred_df.drop_duplicates(subset=point_id)
+    results = gt_df[gt_columns].merge(
+        pred_df[[point_id, "predicted_neurotransmitter"] + classes],
+        on=point_id,
+        how="inner",
+        validate="one_to_one",
+    )
+    if len(results) != len(gt_df):
+        raise ValueError(
+            f"Predictions cover {len(results)} of the {len(gt_df)} locations in the "
+            f"'{split}' split; metrics need predictions for all of them."
+        )
+
+    summary = []  # one row of overall metrics per level
+    reports = []  # (title, per-class metrics, confusion matrix)
+
+    def add_metrics(level, title, true_names, predicted_names):
+        scalars, per_class, confusion_df = classification_metrics(
+            true_names, predicted_names, classes, config
+        )
+        summary.append({"level": level, "split": split, "epoch": epoch, **scalars})
+        per_class.to_csv(output_dir / f"{prefix}_{level}_per_class_metrics.csv")
+        confusion_df.to_csv(output_dir / f"{prefix}_{level}_confusion_matrix.csv")
+        reports.append((title, scalars, per_class, confusion_df))
+
+    # Synapse level
+    add_metrics(
+        "synapse", "Per synapse", results[nt_name], results["predicted_neurotransmitter"]
+    )
+
+    # Neuron level
+    if has_bodies:
+        neurons = aggregate_by_neuron(results, body_id, nt_name, classes)
+        neurons.to_csv(output_dir / f"{prefix}_neuron_predictions.csv", index=False)
+        # Only neurons with a single ground truth label and enough synapses are scored
+        scored = neurons[
+            neurons[nt_name].notna() & (neurons["num_synapses"] >= min_synapses)
+        ]
+        logging.info(
+            f"Scoring {len(scored)} of {len(neurons)} neurons "
+            f"(at least {min_synapses} synapses, unambiguous ground truth)."
+        )
+        if len(scored) > 0:
+            add_metrics(
+                "neuron_majority_vote",
+                f"Per neuron, majority vote of its synapses (>= {min_synapses} synapses)",
+                scored[nt_name],
+                scored["predicted_majority_vote"],
+            )
+            add_metrics(
+                "neuron_mean_probability",
+                f"Per neuron, mean probability over its synapses (>= {min_synapses} synapses)",
+                scored[nt_name],
+                scored["predicted_mean_probability"],
+            )
+    else:
+        logging.warning(
+            f"No body id column ('{body_id}') in the '{split}' ground truth; "
+            "skipping neuron-level metrics."
+        )
+
+    pd.DataFrame(summary).to_csv(output_dir / f"{prefix}_metrics.csv", index=False)
+
+    # Report
+    print(f"Results on '{split}' for epoch {epoch}:")
+    for title, scalars, per_class, confusion_df in reports:
+        print()
+        print(f"=== {title} ({scalars['num_samples']} samples) ===")
+        print(f"\t- accuracy: {scalars['accuracy']}")
+        print(f"\t- balanced_accuracy: {scalars['balanced_accuracy']}")
+        print()
+        print(per_class.to_string())
+        print()
+        print("Confusion Matrix (rows: true, columns: predicted):")
+        print(confusion_df.to_string())
+    print()
+    print(f"Results saved to {output_dir}")
 
 
 @app.command()
 def merge(
     input_filenames: list[str] = typer.Argument(help="List of feather files to merge"),
     output_filename="merged_inference_results.feather",
+    expected_num_files: Optional[int] = None,
 ):
     """
     Merge multiple feather files into a single DataFrame and save it as a feather file.
@@ -419,10 +856,15 @@ def merge(
 
     Args:
         filenames (list of str): List of paths to the feather files to merge.
+        expected_num_files: Optional; fail if a different number of files is given.
     """
     # Read and concatenate all DataFrames from the provided filenames
     if input_filenames is None:
         raise ValueError("Please provide a list of input filenames to merge.")
+    if expected_num_files is not None and len(input_filenames) != expected_num_files:
+        raise ValueError(
+            f"Expected {expected_num_files} files to merge, got {len(input_filenames)}."
+        )
     dataframes = [pd.read_feather(filename) for filename in input_filenames]
     merged_df = pd.concat(dataframes, ignore_index=True)
 

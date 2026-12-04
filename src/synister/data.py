@@ -189,21 +189,53 @@ class ZarrDataset(Dataset):
     def __len__(self):
         return len(self.locations)
 
+    def crop_bounds(self, locations):
+        """
+        Start and stop (exclusive) corners of the crops centered on `locations`.
+        These can lie outside of the volume for locations close to its border.
+        """
+        start = np.asarray(locations).astype(np.int64) - np.array(self.shape) // 2
+        return start, start + np.array(self.shape)
+
+    def num_out_of_bounds(self):
+        """Number of locations whose crop extends past the volume and needs padding."""
+        start, stop = self.crop_bounds(self.locations)
+        volume_shape = np.array(self.zarr_array.shape[-len(self.shape) :])
+        return int(((start < 0) | (stop > volume_shape)).any(axis=1).sum())
+
+    def read_crop(self, center):
+        """
+        Read the crop of size `self.shape` centered on `center`.
+
+        If the crop extends past the volume, the part inside of the volume is read and
+        padded to the full size by reflection, which keeps the intensity range of the
+        crop. A crop entirely outside of the volume is all zeros.
+        """
+        start, stop = self.crop_bounds(center)
+        volume_shape = np.array(self.zarr_array.shape[-len(self.shape) :])
+        valid_start = np.clip(start, 0, volume_shape)
+        valid_stop = np.clip(stop, 0, volume_shape)
+        if np.any(valid_stop <= valid_start):
+            return np.zeros(self.shape, dtype=self.zarr_array.dtype)
+        array = np.array(
+            self.zarr_array[
+                tuple(slice(int(a), int(b)) for a, b in zip(valid_start, valid_stop))
+            ]
+        )
+        pad_width = list(zip(valid_start - start, stop - valid_stop))
+        if np.any(pad_width):
+            if min(array.shape) > 1:
+                array = np.pad(array, pad_width, mode="reflect")
+            else:
+                # Reflection needs at least two voxels along each axis
+                array = np.pad(array, pad_width, mode="edge")
+        return array
+
     def __getitem__(self, idx):
         if idx >= len(self.locations):
             raise IndexError("Index out of bounds for dataset.")
 
-        center = self.locations[idx]
-        corner = center - (np.array(self.shape) // 2)
-
-        # Extract crop from zarr array
-        array = np.array(
-            self.zarr_array[
-                corner[0] : corner[0] + self.shape[0],
-                corner[1] : corner[1] + self.shape[1],
-                corner[2] : corner[2] + self.shape[2],
-            ]
-        )[
+        array = self.read_crop(self.locations[idx])[
             np.newaxis, ...
         ]  # add channel axis as first dimension
 

@@ -48,10 +48,13 @@ def run_inference(model, dataloader, output, config, locations_df=None):
     results.insert(0, config.gt.point_id, all_ids)
     # Add the locations back, matched on the point id
     if locations_df is not None:
+        # Use the same dtype for the ids on both sides: ids come back from the model as
+        # int64, and merging those with e.g. uint64 ids goes through float64 in pandas,
+        # where large ids collide and rows get duplicated/mismatched.
+        point_id = config.gt.point_id
+        results[point_id] = results[point_id].astype(locations_df[point_id].dtype)
         results = results.merge(
-            locations_df[[config.gt.point_id, "x", "y", "z"]],
-            on=config.gt.point_id,
-            how="left",
+            locations_df[[point_id, "x", "y", "z"]], on=point_id, how="left"
         )
     # Save to output feather file
     results.to_feather(output)
